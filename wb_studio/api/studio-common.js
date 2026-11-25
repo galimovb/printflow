@@ -1,6 +1,6 @@
 /* Shared by the studio pages: sign-in (session cookie), tabs, API calls, messages, loaders, status chips. */
 const WB = (() => {
-  const TABS = [["/studio/wb/themes", "Темы"], ["/studio/wb/queue", "Очередь"], ["/studio/wb/review", "Проверка перед WB"]];
+  const TABS = [["/studio/wb/themes", "Темы"], ["/studio/wb/queue", "Очередь"], ["/studio/wb/review", "Проверка перед WB"], ["/studio/wb/prints", "Принты"], ["/studio/wb/photos", "Перерисовка фото"], ["/studio/wb/ozon", "Ozon"]];
   let onReady = null;
   let msg = null;
 
@@ -40,6 +40,57 @@ const WB = (() => {
     if (s < 3600) return Math.round(s / 60) + " мин назад";
     if (s < 86400) return Math.round(s / 3600) + " ч назад";
     return when(iso);
+  }
+
+  /**
+   * Render a long list in pieces, adding the next one when the end comes into view.
+   *
+   * The studio lists run into thousands of cards with two images each; rendering them all at once froze the page
+   * for seconds and loaded every picture. box: the element to fill; items: the data; draw(item, index): one node.
+   */
+  function feed(box, items, draw, { chunk = 60, note = "" } = {}) {
+    if (box._feedStop) box._feedStop();
+    box.replaceChildren();
+    let shown = 0;
+    const tail = node("div", undefined, "more");
+    const counter = node("div", "", "more-note");
+    box.append(tail, counter);
+
+    // innerHeight can be 0 in a hidden pane, which would leave the list empty: fall back and always draw one chunk.
+    const viewport = () => window.innerHeight || document.documentElement.clientHeight || 800;
+    const near = () => tail.getBoundingClientRect().top < viewport() + 700;
+    const pump = () => {
+      while (shown < items.length && (shown === 0 || near())) {
+        const slice = items.slice(shown, shown + chunk);
+        for (let i = 0; i < slice.length; i++) box.insertBefore(draw(slice[i], shown + i), tail);
+        shown += slice.length;
+      }
+      counter.textContent = shown < items.length
+        ? `${shown} из ${items.length}${note ? " " + note : ""} — листайте дальше` : "";
+      if (shown >= items.length) box._feedStop();
+    };
+    // requestAnimationFrame never runs while the pane is hidden, so the scroll handler does the work itself.
+    let busyPump = false;
+    const onScroll = () => { if (busyPump) return; busyPump = true; try { pump(); } finally { busyPump = false; } };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    // Some windows report no viewport and send no scroll events at all; there the list fills itself slowly instead
+    // of staying stuck on its first chunk.
+    const timer = setInterval(() => {
+      if (shown >= items.length) return;
+      const slice = items.slice(shown, shown + chunk);
+      for (let i = 0; i < slice.length; i++) box.insertBefore(draw(slice[i], shown + i), tail);
+      shown += slice.length;
+      pump();
+    }, 400);
+    box._feedStop = () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      clearInterval(timer);
+      box._feedStop = null;
+    };
+    pump();
+    return { shown: () => shown, total: items.length };
   }
 
   /** Status chip; kind is one of accent, ok, warn, bad, info or empty for neutral. */
@@ -119,6 +170,12 @@ const WB = (() => {
     out.onclick = async () => { await fetch("/api/v1/wb-studio/session/end", { method: "POST", credentials: "same-origin" }); location.reload(); };
     live.append(msg, out);
     place.replaceChildren(nav, live);
+    // The page's own toolbar joins the header: filters and buttons stay in reach however far the list is scrolled.
+    const bar = document.querySelector("main > .bar");
+    const wrap = node("div", undefined, "app-head");
+    place.replaceWith(wrap);
+    wrap.append(place);
+    if (bar) wrap.append(bar);
   }
 
   function start(ready) {
@@ -127,5 +184,5 @@ const WB = (() => {
     ready();
   }
 
-  return { api, node, say, busy, when, ago, chip, skeletonRows, emptyRow, photo, start, login };
+  return { api, node, say, busy, when, ago, chip, skeletonRows, emptyRow, photo, feed, start, login };
 })();

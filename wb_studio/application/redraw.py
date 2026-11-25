@@ -12,7 +12,13 @@
 """
 
 from printflow.domain.errors import PermanentError
-from printflow.wb_studio.domain.print_tone import MIN_VANISHING_PIXELS, invert_flat, one_color_ink, vanishing_ink
+from printflow.wb_studio.domain.print_tone import (
+    MIN_VANISHING_PIXELS,
+    filled_counters,
+    invert_flat,
+    one_color_ink,
+    vanishing_ink,
+)
 from printflow.wb_studio.domain.prompts import SCENE_KEYS
 from printflow.wb_studio.infrastructure.rendering.info_slides import info_slide
 from printflow.wb_studio.infrastructure.rendering.straight_reference import prepare_straight_reference
@@ -22,6 +28,12 @@ from .card_files import CardFiles, gather_all, to_png
 MAX_GALLERY_PHOTOS = 20
 MODEL_FRAMES = 4
 MAX_PRINT_ATTEMPTS = 2
+# A recolor gets one more go than the extraction: it fails on its own (filled letters, added outlines) while the
+# extracted file is fine, and a redraw with the checker's reason often fixes it. A color that still fails is
+# dropped instead of failing the card: better one color on WB than nothing (2026-11-14).
+MAX_RECOLOR_ATTEMPTS = 3
+# Actions that only change the color of letters and lines: they must not change a single shape.
+LETTER_ACTIONS = ("lettering", "outlines", "lettering_and_outlines", "ink")
 
 
 class RedrawPipeline:
@@ -108,11 +120,28 @@ class RedrawPipeline:
             return await self.files.get("temporary", f"candidates/{key}.png")
 
         while not all(color in variants for color in colors):
-            for key, check in checks.items():
-                if check.get("accepted") is False and attempts.get(key, 0) >= MAX_PRINT_ATTEMPTS:
-                    raise PermanentError(
-                        "Извлечённый принт не прошёл автоматическую проверку: " + str(check.get("reason", ""))
-                    )
+            for key, check in list(checks.items()):
+                if check.get("accepted") is not False:
+                    continue
+                if key == "base":
+                    if attempts.get(key, 0) >= MAX_PRINT_ATTEMPTS:
+                        raise PermanentError(
+                            "Извлечённый принт не прошёл автоматическую проверку: " + str(check.get("reason", ""))
+                        )
+                elif attempts.get(key, 0) >= MAX_RECOLOR_ATTEMPTS:
+                    # Every redraw of this color came back wrong: the card goes out in the colors that are right.
+                    dropped = result.setdefault("dropped_colors", {})
+                    dropped[key] = str(check.get("reason", ""))
+                    colors = [color for color in colors if color != key]
+                    self.config["colors"] = colors
+                    result["colors"] = colors
+                    checks.pop(key, None)
+                    candidates.pop(key, None)
+                    if not colors:
+                        raise PermanentError(
+                            "Перекраска принта не прошла проверку ни в одном цвете: " + str(check.get("reason", ""))
+                        )
+                    self.files.save("color_dropped", result)
             if "base" not in candidates or checks.get("base", {}).get("accepted") is False:
                 feedback = str(checks.pop("base", {}).get("reason", ""))
                 async with self.cards.photo_slots:
@@ -148,6 +177,13 @@ class RedrawPipeline:
                             raw = await self.generator.recolor_print(base, color, action, feedback)
                 attempts[color] = attempts.get(color, 0) + 1
                 await put_candidate(color, raw)
+                # The holes inside the letters are counted here, not asked about: a filled file is redrawn with
+                # that reason and never costs a verification request.
+                filled = filled_counters(base, raw) if action in LETTER_ACTIONS else None
+                if filled:
+                    checks[color] = {"accepted": False, "filled": filled, "reason": (
+                        "Просветы внутри букв и фигур залиты: пустоты внутри «О», «В», «Р», внутренние контуры и "
+                        "разрывы потёртого шрифта должны остаться голой тканью, как в исходном файле")}
                 self.files.save(f"print_recolored:{color}", result)
 
             await gather_all(recolor(color, base) for color in colors)

@@ -1,0 +1,279 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WB Studio — перерисовка фото</title>
+<link rel="stylesheet" href="/studio/wb/studio.css">
+<style>
+.rows{display:flex;flex-direction:column;gap:6px}
+.row{display:grid;grid-template-columns:30px 1fr 220px 150px;gap:10px;align-items:center;
+  border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--panel)}
+.row.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.row b{font-size:13px}.row .hint{font-size:12px}
+.codes,.offers{font-size:12px;color:var(--muted)}
+.bad{color:var(--bad, #c0392b)}
+.shots{display:flex;gap:4px;margin-top:4px}.shots img{width:34px;height:45px;object-fit:cover;border-radius:4px}
+select,input[type=number]{padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit}
+#bulk{width:100%;min-height:70px;font-family:inherit;font-size:13px;padding:8px;
+  border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit}
+.pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:10px 0}
+.where{margin-bottom:8px}
+</style>
+<header></header>
+<main>
+<div class="bar">
+  <div class="seg" id="where"><button data-w="catalog" class="on">Каталог принтов</button><button data-w="mine">Наши карточки</button><button data-w="review">На проверке<span id="pending"></span></button></div>
+  <span class="count" id="summary"></span><span class="grow"></span>
+  <button class="secondary" id="clear">Снять выбор</button>
+  <button id="send" disabled>Перерисовать выбранные</button>
+  <button class="secondary" id="refresh">Обновить</button>
+</div>
+
+<div id="catalog-bar">
+  <div class="panel where">
+    <div class="hint">Принты основного магазина. Переделываются <b>только фотографии</b>: берём готовый файл
+      принта по артикулу и рисуем новую галерею — 4 кадра на моделях и 2 информационных слайда. Карточка на WB
+      ищется по тому же артикулу; принты, которых на WB нет, задача пропустит с причиной. Отметки «сделано» —
+      наши локальные, в каталог ничего не пишем.</div>
+    <div class="bar" style="margin-top:8px">
+      <select id="topic"><option value="">Все темы</option></select>
+      <select id="cluster"><option value="">Все кластеры</option></select>
+      <select id="sort">
+        <option value="sales_desc">Сначала продаваемые</option>
+        <option value="sales_asc">Сначала без продаж</option>
+      </select>
+      <input id="q" type="search" placeholder="Поиск по названию или артикулу">
+      <span class="grow"></span>
+      <input id="take" type="number" min="1" max="1000" value="50" title="Сколько первых принтов фильтра поставить">
+      <button id="takeN">Взять первые N по фильтру</button>
+    </div>
+  </div>
+</div>
+
+<div id="mine-bar" hidden>
+  <div class="panel where">
+    <div class="hint">Карточки нашей генерации, уже стоящие на WB. Список: номер дизайна, артикул или id —
+      по одному в строке или через запятую.</div>
+    <textarea id="bulk" placeholder="1234&#10;TEE-000001234-100W&#10;1240, 1241"></textarea>
+    <div class="bar" style="margin-top:6px">
+      <div class="seg" id="views"><button data-v="all" class="on">Все на WB</button><button data-v="plain">Не перерисовывались</button><button data-v="redrawn">Перерисованные</button></div>
+      <input id="find" type="search" placeholder="Поиск по номеру, теме или артикулу">
+      <span class="grow"></span>
+      <button id="queue">Поставить список</button>
+    </div>
+  </div>
+</div>
+
+<div id="review-bar" hidden>
+  <div class="panel where">
+    <div class="hint">Нарисованные галереи. На WB <b>ничего не отправлено</b>, пока не одобришь. Одобренная
+      уходит в очередь и заменяет фото на карточке; отклонённая остаётся в бакете и на WB не попадает.</div>
+    <div class="bar" style="margin-top:6px">
+      <div class="seg" id="rviews"><button data-r="waiting" class="on">Ждут решения</button><button data-r="done">Решённые</button><button data-r="all">Все</button></div>
+      <span class="grow"></span>
+      <button class="secondary" id="reject" disabled>Отклонить выбранные</button>
+      <button id="approve" disabled>Одобрить выбранные</button>
+    </div>
+  </div>
+</div>
+
+<div class="rows" id="list"></div>
+<div class="pager" id="pager" hidden>
+  <button class="secondary" id="prev">Назад</button><span id="page"></span><button class="secondary" id="next">Вперёд</button>
+</div>
+</main>
+<script src="/studio/wb/studio-common.js"></script>
+<script>
+const el=id=>document.getElementById(id),node=WB.node;
+let where='catalog',rows=[],mine=[],jobs=[],view='all',rview='waiting',page=1,total=0,limit=48,timer=null;
+const picked=new Set();
+const STATE={pending:['в очереди','info'],running:['рисуется','accent'],done:['нарисовано','ok'],failed:['ошибка','bad']};
+const APPROVAL={waiting:['ждёт одобрения','info'],approved:['одобрено, заливается','accent'],
+  published:['заменено на WB','ok'],rejected:['отклонено','bad']};
+
+function parsed(){return el('bulk').value.split(/[\s,;]+/).map(s=>s.trim()).filter(Boolean)}
+function skeleton(){const b=el('list');b.replaceChildren();
+  for(let i=0;i<8;i++){const r=node('div',undefined,'row');const s=node('div',undefined,'sk');
+  s.style.cssText='width:100%;height:34px';r.append(s);b.append(r)}}
+
+function mark(state,item){
+  if(item.redraws)state.append(WB.chip('перерисовок: '+item.redraws,'ok'));
+  if(item.redraw){const a=APPROVAL[item.redraw.approval];
+    const [label,kind]=a||STATE[item.redraw.status]||[item.redraw.status,''];
+    state.append(WB.chip(label,kind));
+    if(item.redraw.error)state.append(node('div',item.redraw.error,'offers bad'));}
+  else if(!item.redraws)state.append(WB.chip('не трогали',''));
+  return state;}
+
+function pick(id,busy,row){const cb=node('input');cb.type='checkbox';cb.checked=picked.has(id);cb.disabled=!!busy;
+  cb.title=busy?'Уже в очереди':'Выбрать для перерисовки';
+  cb.onchange=()=>{cb.checked?picked.add(id):picked.delete(id);render()};
+  const box=node('div');box.append(cb);return box;}
+
+function renderCatalog(){
+  el('summary').textContent=`в каталоге по фильтру: ${total} · на странице: ${rows.length} · выбрано: ${picked.size}`;
+  const b=el('list');
+  if(!rows.length){b.replaceChildren(node('div','Здесь пусто.','panel empty'));done();return}
+  b.replaceChildren();
+  for(const r of rows){
+    const busy=r.redraw&&['pending','running'].includes(r.redraw.status);
+    const row=node('div',undefined,'row'+(picked.has(r.id)?' sel':''));
+    const mid=node('div');
+    mid.append(node('div',r.title||r.id),node('div',[r.topic,r.cluster].filter(Boolean).join(' · '),'hint'));
+    mid.append(node('div',`${r.id} · цвета: ${(r.colors||[]).join(', ')} · заказов за 90 дней: ${r.ordered_units}`,'codes'));
+    row.append(pick(r.id,busy,row),mid,mark(node('div'),r),
+      node('div',r.redraw&&r.redraw.finished_at?WB.ago(r.redraw.finished_at):'','hint'));
+    b.append(row);}
+  el('page').textContent=`страница ${page} из ${Math.max(1,Math.ceil(total/limit))}`;
+  done();}
+
+function shown(){const q=el('find').value.trim().toLowerCase();
+  return mine.filter(r=>!q||String(r.number).includes(q)||(r.theme||'').toLowerCase().includes(q)
+    ||Object.values(r.codes||{}).some(c=>c.toLowerCase().includes(q)))}
+
+function renderMine(){const list=shown();
+  const work=mine.filter(r=>r.redraw&&['pending','running'].includes(r.redraw.status)).length;
+  el('summary').textContent=`карточек на WB: ${mine.length} · перерисовано: ${mine.filter(r=>r.redraws).length}`
+    +` · в работе: ${work} · показано: ${list.length} · выбрано: ${picked.size}`;
+  const b=el('list');
+  if(!list.length){b.replaceChildren(node('div','Здесь пусто.','panel empty'));done();return}
+  WB.feed(b,list,r=>{
+    const busy=r.redraw&&['pending','running'].includes(r.redraw.status);
+    const row=node('div',undefined,'row'+(picked.has(r.id)?' sel':''));
+    const mid=node('div');
+    mid.append(node('div',r.title||''),node('div',r.theme||'','hint'));
+    mid.append(node('div','№'+r.number+' · '+Object.values(r.codes||{}).join(' · '),'codes'));
+    const shots=node('div',undefined,'shots');
+    for(const url of ((r.images&&(r.images.white||r.images.black))||[]).slice(0,4)){
+      const img=node('img');img.src=url;img.loading='lazy';shots.append(img)}
+    mid.append(shots);
+    const state=mark(node('div'),r);
+    if(r.algorithm&&r.algorithm!=='template_mockup')
+      state.append(node('div','алгоритм '+r.algorithm+': перерисовка недоступна','offers bad'));
+    row.append(pick(r.id,busy,row),mid,state,
+      node('div',r.redraw&&r.redraw.finished_at?WB.ago(r.redraw.finished_at):'','hint'));
+    return row;},{chunk:60,note:'карточек'});
+  done();}
+
+function renderReview(){
+  const waiting=jobs.filter(j=>j.approval==='waiting').length;
+  el('summary').textContent=`в списке: ${jobs.length} · ждут решения: ${waiting} · выбрано: ${picked.size}`;
+  const b=el('list');
+  if(!jobs.length){b.replaceChildren(node('div','Здесь пусто.','panel empty'));done();return}
+  b.replaceChildren();
+  for(const j of jobs){
+    const row=node('div',undefined,'row'+(picked.has(j.id)?' sel':''));
+    const mid=node('div');
+    mid.append(node('div',j.title||j.print_id||('№'+(j.number||''))));
+    mid.append(node('div',[j.theme,j.print_id||('№'+(j.number||'')),'ревизия '+(j.revision||1)].filter(Boolean).join(' · '),'hint'));
+    for(const color of Object.keys(j.images||{})){
+      const line=node('div',undefined,'shots');
+      line.append(node('span',color==='white'?'белая:':'чёрная:','hint'));
+      for(const url of (j.images[color]||[])){const img=node('img');img.src=url;img.loading='lazy';line.append(img)}
+      const wb=(j.wb||{})[color];
+      if(wb)line.append(node('span',`было фото: ${wb.photos_before} → станет ${(j.images[color]||[]).length}`,'hint'));
+      mid.append(line);}
+    const state=node('div');
+    const a=APPROVAL[j.approval];
+    state.append(WB.chip(a?a[0]:j.status,a?a[1]:''));
+    if(j.rejection)state.append(node('div',j.rejection,'offers bad'));
+    if(j.error)state.append(node('div',j.error,'offers bad'));
+    for(const wb of Object.values(j.wb||{}))
+      state.append(node('div',`${wb.vendor_code} · nmID ${wb.nmID}`,'codes'));
+    row.append(pick(j.id,j.approval!=='waiting',row),mid,state,
+      node('div',j.finished_at?WB.ago(j.finished_at):'','hint'));
+    b.append(row);}
+  done();}
+
+function render(){where==='catalog'?renderCatalog():where==='mine'?renderMine():renderReview()}
+function done(){const n=picked.size;
+  el('send').disabled=!n||where==='review';
+  el('send').hidden=where==='review';
+  el('send').textContent=n?`Перерисовать выбранные (${n})`:'Перерисовать выбранные';
+  el('approve').disabled=el('reject').disabled=!n;
+  el('approve').textContent=n?`Одобрить выбранные (${n})`:'Одобрить выбранные';
+  const waiting=jobs.filter(j=>j.approval==='waiting').length;
+  el('pending').textContent=waiting?` · ${waiting}`:'';}
+
+async function loadFilters(){
+  const d=await WB.api('/catalog/summary');
+  const t=el('topic');for(const x of d.topics||[])t.append(new Option(`${x.name} (${x.count})`,x.name));
+  const c=el('cluster');for(const x of d.clusters||[])c.append(new Option(`${x.name} (${x.count})`,x.id));}
+
+async function refresh(){if(!rows.length&&!mine.length)skeleton();
+  try{
+    if(where==='catalog'){
+      const p=new URLSearchParams({q:el('q').value.trim(),topic:el('topic').value,cluster:el('cluster').value,
+        sort:el('sort').value,page,limit});
+      const d=await WB.api('/catalog?'+p.toString());
+      rows=d.items;total=d.total;limit=d.limit||limit;el('pager').hidden=false;
+    }else if(where==='mine'){
+      const d=await WB.api('/photos?view='+view);mine=d.cards;el('pager').hidden=true;
+    }else{
+      const d=await WB.api('/photos/review?view='+rview);jobs=d.jobs;el('pager').hidden=true;
+    }
+    if(where!=='review'){try{jobs=(await WB.api('/photos/review?view=waiting')).jobs}catch(e){}}
+    render();}
+  catch(e){el('list').replaceChildren();WB.say(e.message,'error')}}
+
+/** While something is being redrawn the page refreshes itself, so progress is visible without clicking. */
+function watch(){clearTimeout(timer);
+  const list=where==='catalog'?rows:where==='mine'?mine:[];
+  const busy=list.some(r=>r.redraw&&['pending','running'].includes(r.redraw.status))
+    ||jobs.some(j=>['pending','running'].includes(j.status));
+  timer=setTimeout(async()=>{await refresh();watch()},busy?5000:30000);}
+
+const ASK=n=>`Перерисовать фотографии: ${n}?\n\nНовая галерея (4 кадра + 2 слайда) заменит нынешнюю на WB.`
+  +` Принт, тексты, цена и артикул не меняются.`;
+
+async function send(body,path,count){
+  if(!count){WB.say('Ничего не выбрано','error');return}
+  if(!confirm(ASK(count)))return;
+  const d=await WB.api(path,body);
+  picked.clear();
+  WB.say(`Поставлено: ${d.queued.length}`
+    +(d.skipped.length?`, пропущено: ${d.skipped.length} (${d.skipped.slice(0,3).map(s=>s.item+' — '+(s.reason||'')).join('; ')})`:''),
+    d.queued.length?'ok':'error');
+  await refresh();watch();}
+
+for(const b of el('where').querySelectorAll('button'))b.onclick=()=>{
+  for(const x of el('where').children)x.classList.toggle('on',x===b);
+  where=b.dataset.w;picked.clear();page=1;
+  el('catalog-bar').hidden=where!=='catalog';el('mine-bar').hidden=where!=='mine';
+  el('review-bar').hidden=where!=='review';
+  WB.busy(b,async()=>{await refresh();watch()})};
+for(const b of el('views').querySelectorAll('button'))b.onclick=()=>{for(const x of el('views').children)x.classList.toggle('on',x===b);
+  view=b.dataset.v;mine=[];WB.busy(b,refresh)};
+for(const id of ['topic','cluster','sort'])el(id).onchange=()=>{page=1;rows=[];refresh()};
+el('q').onchange=()=>{page=1;rows=[];refresh()};
+el('find').oninput=render;
+el('prev').onclick=()=>{if(page>1){page--;refresh()}};
+el('next').onclick=()=>{if(page*limit<total){page++;refresh()}};
+el('clear').onclick=()=>{picked.clear();render()};
+el('refresh').onclick=()=>WB.busy(el('refresh'),refresh);
+el('queue').onclick=()=>WB.busy(el('queue'),()=>send({cards:parsed()},'/photos/redraw',parsed().length));
+el('takeN').onclick=()=>WB.busy(el('takeN'),()=>{
+  const n=Math.max(1,Math.min(1000,parseInt(el('take').value||'0',10)));
+  return send({limit:n,filter:{q:el('q').value.trim(),topic:el('topic').value,cluster:el('cluster').value,
+    sort:el('sort').value}},'/photos/catalog',n)});
+el('send').onclick=()=>WB.busy(el('send'),()=>where==='catalog'
+  ? send({ids:[...picked]},'/photos/catalog',picked.size)
+  : send({cards:[...picked]},'/photos/redraw',picked.size));
+for(const b of el('rviews').querySelectorAll('button'))b.onclick=()=>{for(const x of el('rviews').children)x.classList.toggle('on',x===b);
+  rview=b.dataset.r;jobs=[];WB.busy(b,refresh)};
+
+async function decide(approved){
+  const ids=[...picked];
+  if(!ids.length)return;
+  const ask=approved
+    ? `Одобрить и заменить галереи на WB: ${ids.length}?\n\nНынешние фото карточек будут заменены нарисованными.`
+    : `Отклонить нарисованные галереи: ${ids.length}?\n\nНа WB ничего не изменится.`;
+  if(!confirm(ask))return;
+  const d=await WB.api('/photos/decide',{ids,approved});
+  picked.clear();
+  const taken=(d.queued||d.rejected||[]).length;
+  WB.say(`${approved?'Одобрено':'Отклонено'}: ${taken}`+(d.skipped.length?`, пропущено: ${d.skipped.length}`:''),
+    taken?'ok':'error');
+  await refresh();watch();}
+
+el('approve').onclick=()=>WB.busy(el('approve'),()=>decide(true));
+el('reject').onclick=()=>WB.busy(el('reject'),()=>decide(false));
+WB.start(async()=>{await loadFilters();await refresh();watch()});
+</script></html>

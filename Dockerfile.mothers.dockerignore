@@ -1,0 +1,16 @@
+*
+!server/
+!server/__init__.py
+!server/prompts.py
+!server/print_generation.py
+!server/print_raster.py
+!printflow/
+!printflow/**
+printflow/.env
+printflow/**/.env*
+printflow/data*
+printflow/tests
+printflow/outputs
+printflow/products/*/assets/templates
+**/__pycache__
+**/*.pyc

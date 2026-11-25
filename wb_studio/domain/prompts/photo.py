@@ -175,6 +175,9 @@ def live_photo_prompt(
         + f"SHIRT: solid {color.upper()} regular-fit cotton crewneck, short sleeves, not oversized. "
         f"PRINT: place artwork.png exactly once, {print_placement(geometry)}. Every element, letter, proportion "
         "and ink color stays unchanged; the ink follows the fabric folds with a matte cotton texture. "
+        "FRONT ONLY: the artwork belongs exclusively on the chest. The back and sleeves are always plain, "
+        "without any artwork, lettering or logos. Show the shirt FRONT to the camera, even if a pose reference "
+        "shows a person looking over their shoulder; change that pose to reveal the chest. "
         + people
         + "Jeans or trousers, shirt untucked. "
         f"SCENE: {scene_text} "

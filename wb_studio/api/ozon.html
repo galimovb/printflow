@@ -1,0 +1,113 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WB Studio — выкладка на Ozon</title>
+<link rel="stylesheet" href="/studio/wb/studio.css">
+<style>
+.rows{display:flex;flex-direction:column;gap:6px}
+.row{display:grid;grid-template-columns:70px 1fr 260px 150px;gap:10px;align-items:center;
+  border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--panel)}
+.row.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.row .n{display:flex;gap:6px;align-items:center}
+.row b{font-size:13px}.row .hint{font-size:12px}
+.codes{font-size:12px;color:var(--muted)}
+.offers{font-size:12px;color:var(--muted)}
+.bad{color:var(--bad, #c0392b)}
+@media(max-width:900px){.row{grid-template-columns:1fr}}
+</style>
+<header></header>
+<main>
+<div class="bar">
+<div class="seg" id="views"><button data-v="waiting" class="on">Ждут Ozon</button><button data-v="sent">Отправленные</button><button data-v="all">Все</button></div>
+<input id="find" type="search" placeholder="Поиск по номеру, теме или артикулу">
+<span class="count" id="summary"></span><span class="grow"></span>
+<button class="secondary" id="clear">Снять выбор</button>
+<button id="five">Залить 5 карточек</button>
+<button id="send" disabled>Залить выбранные</button>
+<button class="secondary" id="refresh">Обновить</button>
+</div>
+<div class="rows" id="list"></div>
+</main>
+<script src="/studio/wb/studio-common.js"></script>
+<script>
+const el=id=>document.getElementById(id),node=WB.node;
+let rows=[],sizes=[],view='waiting',timer=null;const picked=new Set();
+const STATE={pending:['в очереди','info'],running:['заливается','accent'],done:['на Ozon','ok'],failed:['ошибка','bad']};
+
+function skeleton(){const b=el('list');b.replaceChildren();
+  for(let i=0;i<10;i++){const r=node('div',undefined,'row');const s=node('div',undefined,'sk');
+  s.style.cssText='width:100%;height:34px';r.append(s);b.append(r)}}
+
+function shown(){const q=el('find').value.trim().toLowerCase();
+  return rows.filter(r=>!q||String(r.number).includes(q)||(r.theme||'').toLowerCase().includes(q)
+    ||Object.values(r.codes||{}).some(c=>c.toLowerCase().includes(q)))}
+
+function counts(){const done=rows.filter(r=>r.ozon&&r.ozon.status==='done').length;
+  const work=rows.filter(r=>r.ozon&&['pending','running'].includes(r.ozon.status)).length;
+  const bad=rows.filter(r=>r.ozon&&r.ozon.status==='failed').length;
+  const offers=rows.reduce((n,r)=>n+((r.ozon&&r.ozon.created)||0),0);
+  return {done,work,bad,offers};}
+
+function render(){const list=shown(),c=counts();
+  el('summary').textContent=`карточек на WB: ${rows.length} · на Ozon: ${c.done} · в работе: ${c.work}`
+    +` · с ошибкой: ${c.bad} · офферов создано: ${c.offers} · показано: ${list.length} · выбрано: ${picked.size}`;
+  const b=el('list');
+  if(!list.length){b.replaceChildren(node('div','Здесь пусто.','panel empty'));done();return}
+  WB.feed(b,list,r=>{
+    const row=node('div',undefined,'row'+(picked.has(r.id)?' sel':''));
+    const left=node('div',undefined,'n');
+    const cb=node('input');cb.type='checkbox';cb.checked=picked.has(r.id);cb.disabled=!!r.ozon;
+    cb.title=r.ozon?'Карточка уже отправлялась на Ozon':'Выбрать для выкладки';
+    cb.onchange=()=>{cb.checked?picked.add(r.id):picked.delete(r.id);render()};
+    left.append(cb,node('b','№'+r.number));
+    const mid=node('div');
+    mid.append(node('div',r.title||''),node('div',r.theme||'','hint'));
+    mid.append(node('div',Object.entries(r.codes||{}).map(([k,v])=>v).join(' · '),'codes'));
+    const mates=r.group?rows.filter(x=>x.group===r.group).length:1;
+    mid.append(node('div',mates>1?`в одной карточке с ещё ${mates-1} дизайн(ами) — как на WB`:'отдельная карточка','hint'));
+    const state=node('div');
+    if(!r.ozon)state.append(WB.chip('не отправлялась',''));
+    else{const [label,kind]=STATE[r.ozon.status]||[r.ozon.status,''];
+      state.append(WB.chip(label,kind));
+      if(r.ozon.created)state.append(node('div',`офферов: ${r.ozon.created} из ${sizes.length*Object.keys(r.codes||{}).length}`,'offers'));
+      if(r.ozon.failed)state.append(node('div',`не прошли: ${r.ozon.failed}`,'offers bad'));
+      if(r.ozon.error)state.append(node('div',r.ozon.error,'offers bad'));
+      const bad=(r.ozon.offers||[]).find(o=>o.errors&&o.errors.length);
+      if(bad)state.append(node('div',bad.offer_id+': '+bad.errors.join('; '),'offers bad'));}
+    const when=node('div',r.ozon&&r.ozon.finished_at?WB.ago(r.ozon.finished_at):'','hint');
+    row.append(left,mid,state,when);
+    return row;},{chunk:60,note:'карточек'});
+  done();}
+
+function done(){el('send').disabled=!picked.size;
+  el('send').textContent=picked.size?`Залить выбранные (${picked.size})`:'Залить выбранные';}
+
+async function refresh(){if(!rows.length)skeleton();
+  try{const d=await WB.api('/ozon?view='+view);rows=d.cards;sizes=d.sizes||[];
+    for(const id of [...picked])if(!rows.some(r=>r.id===id&&!r.ozon))picked.delete(id);
+    render();}
+  catch(e){el('list').replaceChildren();WB.say(e.message,'error')}}
+
+/** While something is being published the page refreshes itself, so progress is visible without clicking. */
+function watch(){clearTimeout(timer);
+  const busy=rows.some(r=>r.ozon&&['pending','running'].includes(r.ozon.status));
+  timer=setTimeout(async()=>{await refresh();watch()},busy?5000:30000);}
+
+async function send(ids,limit,question){
+  if(!confirm(question))return;
+  const d=await WB.api('/ozon/publish',ids?{ids}:{limit});
+  picked.clear();
+  WB.say(`Поставлено в очередь: ${d.queued.length}`+(d.skipped.length?`, пропущено: ${d.skipped.length}`:''),'ok');
+  await refresh();watch();}
+
+for(const b of el('views').querySelectorAll('button'))b.onclick=()=>{for(const x of el('views').children)x.classList.toggle('on',x===b);
+  view=b.dataset.v;rows=[];WB.busy(b,refresh)};
+el('find').oninput=render;
+el('clear').onclick=()=>{picked.clear();render()};
+el('refresh').onclick=()=>WB.busy(el('refresh'),refresh);
+el('five').onclick=()=>WB.busy(el('five'),()=>send(null,5,
+  'Залить на Ozon 5 групп (столько же карточек WB)?\n\nГруппа дизайнов, объединённая на WB в одну карточку,'
+  +' уедет одной карточкой и на Ozon: все её дизайны в обоих цветах и семи размерах, артикулы и тексты те же.'));
+el('send').onclick=()=>WB.busy(el('send'),()=>send([...picked],null,
+  `Залить на Ozon выбранных карточек: ${picked.size}?\n\nОтправятся целиком их группы объединения с WB:`
+  +` все дизайны группы в обоих цветах и семи размерах.`));
+WB.start(async()=>{await refresh();watch()});
+</script></html>

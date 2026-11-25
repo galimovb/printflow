@@ -3,6 +3,7 @@ from unittest.mock import patch
 from support import TempDir,new_repository
 from support_mousepad import FakeStorage
 from test_wb_studio import Images,image
+from test_wb_redraw import RedrawImages
 from printflow.domain.models import JobKind,JobStatus
 from printflow.domain.errors import PermanentError,RetryLater
 from printflow.wb_studio.application.studio import Studio
@@ -338,6 +339,65 @@ class ReserveTest(unittest.TestCase):
                 studio.create_publication(first[0]['id'],'PFWG-old-1',[repo.get(first[0]['id'])])
                 created=studio.publish_finished_groups()
             self.assertEqual([job.payload['card_ids'] for job,_ in created],[[first[1]['id']]])
+
+
+class PrintRedrawTest(unittest.TestCase):
+    """The prints page: one print file of a card on WB is cut out again and overwritten in the bucket."""
+
+    def card_on_wb(self, studio, repo, publish=True):
+        sources=[{'sku':'1','url':'https://www.wildberries.ru/catalog/1/detail.aspx','image':'https://s3/1.png',
+                  'images':['https://s3/1.png','https://s3/2.png'],'gallery_complete':True}]
+        config=studio.configuration(algorithm='template_mockup')
+        campaign,_=repo.create({'kind':'wb_discover','theme':'коты','limit':1,'config':config,'design_limit':1},product='tee_wb')
+        repo.complete(campaign.id,{'sources':sources})
+        card=studio.enqueue_cards(repo.get(campaign.id),sources)[0]
+        done=draft(1)
+        done.update({'config':config,
+                     'analysis':{'print_source':1,'recolor':{'white':'lettering','black':'none'},'accepted':True},
+                     'print_variants':{'white':'https://s3/w.png','black':'https://s3/b.png'},
+                     'vendor_codes':{'white':'TEE-000000001-100W','black':'TEE-000000001-100B'},
+                     'template_frames':[{'gender':'female','series':7,'slot':1,'draw':True}],'approval':'approved'})
+        repo.complete(card['id'],done)
+        if publish:
+            repo.create({'kind':'wb_publish','card_ids':[card['id']],'drafts':[]},product='tee_wb')
+        return card['id']
+
+    def test_a_file_of_a_card_on_wb_gets_its_own_job_and_nothing_else_is_touched(self):
+        with TempDir() as tmp:
+            repo=new_repository(tmp)
+            studio=Studio(repo,FakeStorage(),dict(FAST))
+            waiting=self.card_on_wb(studio,repo,publish=False)
+            self.assertEqual(studio.redraw_prints([{'id':waiting,'color':'white'}])['queued'],[])  # not on WB yet
+            card_id=self.card_on_wb(studio,repo)
+            out=studio.redraw_prints([{'id':card_id,'color':'white'},{'id':card_id,'color':'green'}])
+            self.assertEqual([x['color'] for x in out['queued']],['white'])  # the card has no green file
+            self.assertEqual(len(out['skipped']),1)
+            job=repo.get(out['queued'][0]['job'])
+            self.assertEqual((job.kind,job.payload['card_id'],job.payload['color']),(JobKind.WB_PRINT,card_id,'white'))
+            card=repo.get(card_id)
+            self.assertEqual(card.status,JobStatus.DONE)  # the card itself stays finished, frames and all
+            self.assertEqual(card.result['images'],draft(1)['images'])
+            self.assertEqual(studio.redraw_prints([{'id':card_id,'color':'white'}])['queued'],[])  # not twice
+
+    def test_the_file_is_drawn_again_verified_and_written_over_the_old_one(self):
+        async def run():
+            with TempDir() as tmp:
+                storage=FakeStorage();repo=new_repository(tmp)
+                async def fetch(_):return image()
+                generator=RedrawImages(recolor={'white':'lettering','black':'none'})
+                studio=Studio(repo,storage,dict(FAST),generator=generator,fetch=fetch)
+                card_id=self.card_on_wb(studio,repo)
+                # the file of the color that was not recolored is the extraction this one is made from
+                await storage.put('tee-prints',f'printflow-wb/{card_id}/prints/black.png',image(),'image/png')
+                job=repo.get(studio.redraw_prints([{'id':card_id,'color':'white'}])['queued'][0]['job'])
+                out=await studio.redraw_print_file(job,lambda *_: None)
+                self.assertEqual((out['color'],out['action'],out['attempts']),('white','lettering',1))
+                self.assertIn(('recolor','white'),generator.calls)  # the recolor of that one color
+                self.assertNotIn('extract',[c[0] if isinstance(c,tuple) else c for c in generator.calls])
+                keys=[k for k in storage.objects if k.endswith('prints/white.png') or k.endswith('100W.png')]
+                self.assertEqual(len(keys),2)  # the card's file and the printable one, both replaced in place
+                self.assertEqual(repo.get(card_id).result['print_redraws'],1)
+        asyncio.run(run())
 
 
 class FullHistoryTest(unittest.TestCase):

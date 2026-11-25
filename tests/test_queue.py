@@ -30,6 +30,39 @@ class QueueWorkerTest(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_a_kind_ceiling_keeps_the_other_places_for_the_rest(self) -> None:
+        """Выкладка на WB не больше своего потолка: остальные места пула остаются генерации карточек."""
+        for _ in range(6):
+            self.repo.create(product="tee_wb", payload={"kind": "wb_publish"})
+        for _ in range(4):
+            self.repo.create(product="tee_wb", payload={"kind": "wb_card"})
+        running = {"wb_publish": 0, "wb_card": 0}
+        peak = {"wb_publish": 0, "wb_card": 0}
+
+        async def handler(job, save):
+            kind = job.kind.value
+            running[kind] += 1
+            peak[kind] = max(peak[kind], running[kind])
+            await asyncio.sleep(0.15)
+            running[kind] -= 1
+            return {"done": True}
+
+        worker = QueueWorker(self.repo, {JobKind.WB_PUBLISH: handler, JobKind.WB_CARD: handler},
+                             queue_settings(workers=10, poll_sec=0.01), product="tee_wb",
+                             kind_limits={JobKind.WB_PUBLISH: 2})  # fmt: skip
+
+        async def run():
+            stop = asyncio.Event()
+            task = asyncio.create_task(worker.run(stop))
+            await asyncio.sleep(0.8)
+            stop.set()
+            await task
+
+        asyncio.run(run())
+        self.assertEqual(peak["wb_publish"], 2)
+        self.assertEqual(peak["wb_card"], 4)  # all cards at once, though 6 publications were first in line
+        self.assertEqual({j.status for j in self.repo.list(product="tee_wb")}, {JobStatus.DONE})
+
     def test_worker_survives_database_error(self) -> None:
         """Сбой базы при взятии задачи не останавливает очередь навсегда (раньше воркер молча умирал)."""
         job, _ = self.repo.create(product="shopper", payload={"kind": "card"})

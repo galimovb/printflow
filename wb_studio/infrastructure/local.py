@@ -52,9 +52,18 @@ class LocalStorage:
 
 
 def template_storage(env):
-    from printflow.services.storage.s3 import Storage
+    """S3 with the template bank behind a local disk cache: a template downloaded once is read from disk after.
 
-    return Storage(
+    PRINTFLOW_TEMPLATE_CACHE sets the folder (default data/template-cache), PRINTFLOW_TEMPLATE_DOWNLOADS the
+    number of simultaneous S3 reads (default 16).
+    """
+    import boto3
+    from botocore.config import Config
+
+    from printflow.services.storage.s3 import Storage
+    from printflow.wb_studio.infrastructure.template_cache import CachedTemplateStorage
+
+    storage = Storage(
         S3Settings(
             endpoint=env.get("S3_ENDPOINT_URL", ""),
             region=env.get("S3_REGION", ""),
@@ -63,6 +72,19 @@ def template_storage(env):
             public_base=env.get("S3_PUBLIC_BASE_URL", "").rstrip("/"),
         )
     )
+    downloads = max(1, int(env.get("PRINTFLOW_TEMPLATE_DOWNLOADS") or 16))
+    # The default client keeps 10 connections and no adaptive retries: under a busy run that is what failed.
+    storage.client = boto3.client(
+        "s3",
+        endpoint_url=env.get("S3_ENDPOINT_URL") or None,
+        region_name=env.get("S3_REGION", ""),
+        aws_access_key_id=env["S3_ACCESS_KEY"],
+        aws_secret_access_key=env["S3_SECRET_KEY"],
+        config=Config(max_pool_connections=downloads * 4, connect_timeout=10, read_timeout=60,
+                      retries={"max_attempts": 6, "mode": "adaptive"}, tcp_keepalive=True),
+    )
+    folder = env.get("PRINTFLOW_TEMPLATE_CACHE") or "data/template-cache"
+    return CachedTemplateStorage(storage, folder, downloads=downloads)
 
 
 async def generate(body, output, env, *, generator=None, search=None, fetch=None):

@@ -147,6 +147,181 @@ class JobRepository:
             out.append(item)
         return out
 
+    def wb_print_rows(self, view: str = "on_wb", limit: int = 2000) -> list[dict[str, Any]]:
+        """Finished WB cards with their print files: what the prints page shows. view: waiting | on_wb | all."""
+        where = ("product = 'tee_wb' AND status = 'done' AND json_extract(payload, '$.kind') = 'wb_card'"
+                 " AND json_extract(result, '$.print_variants') IS NOT NULL")
+        if view == "waiting":
+            where += " AND id NOT IN (" + self._WB_SENT + ")"
+        elif view == "on_wb":
+            where += " AND id IN (" + self._WB_SENT + ")"
+        with self._conn() as db:
+            sent = {row[0] for row in db.execute(self._WB_SENT)}
+            rows = db.execute(
+                "SELECT id, design_number, finished_at, json_extract(payload, '$.theme') AS theme,"
+                " json_extract(payload, '$.source') AS source, json_extract(result, '$.text.title') AS title,"
+                " json_extract(result, '$.print_variants') AS prints,"
+                " json_extract(result, '$.analysis.recolor') AS recolor,"
+                " json_extract(result, '$.analysis.print_source') AS print_source,"
+                " json_extract(result, '$.approval') AS approval FROM jobs WHERE " + where
+                + " ORDER BY number DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            for key in ("source", "prints", "recolor"):
+                item[key] = json.loads(item[key]) if item[key] else {}
+            item["on_wb"] = item["id"] in sent
+            out.append(item)
+        return out
+
+    def ozon_rows(self, view: str = "all", limit: int = 10000) -> list[dict[str, Any]]:
+        """WB cards that are on WB, with the state of their Ozon publication. view: waiting | sent | all."""
+        with self._conn() as db:
+            publications = {}
+            # One publication covers a whole WB merge group, so its cards are read out of the payload list.
+            for row in db.execute(
+                "SELECT value AS card, jobs.id AS id, status, ifnull(error, '') AS error, finished_at, result"
+                " FROM jobs, json_each(json_extract(jobs.payload, '$.card_ids')) WHERE product = 'tee_wb'"
+                " AND json_extract(payload, '$.kind') = 'ozon_publish' ORDER BY number"
+            ):
+                item = dict(row)
+                result = json.loads(item["result"]) if item["result"] else {}
+                publications[item["card"]] = {
+                    "job": item["id"], "status": item["status"], "error": item["error"][:300],
+                    "finished_at": item["finished_at"], "offers": result.get("offers") or [],
+                    "created": result.get("created", 0), "failed": result.get("failed", 0),
+                }  # fmt: skip
+            rows = db.execute(
+                "SELECT id, design_number, json_extract(payload, '$.theme') AS theme,"
+                " json_extract(payload, '$.merge_group') AS \"group\","
+                " json_extract(result, '$.text.title') AS title,"
+                " json_extract(result, '$.vendor_codes') AS codes FROM jobs"
+                " WHERE product = 'tee_wb' AND status = 'done'"
+                " AND json_extract(payload, '$.kind') = 'wb_card' AND id IN (" + self._WB_SENT + ")"
+                " ORDER BY number DESC LIMIT ?", (limit,)).fetchall()  # fmt: skip
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["codes"] = json.loads(item["codes"]) if item["codes"] else {}
+            publication = publications.get(item["id"])
+            if publication:
+                # A publication covers the whole group; the row shows only this card's own offers.
+                mine = [offer for offer in publication["offers"]
+                        if any(offer["offer_id"].startswith(code + "-") for code in item["codes"].values())]
+                publication = publication | {
+                    "offers": mine,
+                    "created": sum(1 for offer in mine if offer["product_id"]),
+                    "failed": sum(1 for offer in mine if not offer["product_id"]),
+                }
+            item["ozon"] = publication
+            if view == "waiting" and item["ozon"]:
+                continue
+            if view == "sent" and not item["ozon"]:
+                continue
+            out.append(item)
+        return out
+
+    def wb_card_by_number(self, design_number: int) -> Job | None:
+        """A WB card by its design number: what the reports, the articles and the pages show."""
+        with self._conn() as db:
+            row = db.execute(
+                "SELECT * FROM jobs WHERE product = 'tee_wb' AND json_extract(payload, '$.kind') = 'wb_card'"
+                " AND design_number = ? ORDER BY number DESC LIMIT 1", (design_number,)).fetchone()  # fmt: skip
+            return self._to_job(row)
+
+    def wb_photo_job_rows(self, view: str = "waiting", limit: int = 2000) -> list[dict[str, Any]]:
+        """Photo redraws with the drawn gallery, for the manual approval. view: waiting | done | all."""
+        where = ("product = 'tee_wb' AND json_extract(payload, '$.kind') = 'wb_photos'")
+        if view == "waiting":
+            where += " AND json_extract(result, '$.approval') = 'waiting'"
+        elif view == "done":
+            where += " AND json_extract(result, '$.approval') IN ('published', 'rejected')"
+        with self._conn() as db:
+            rows = db.execute(
+                "SELECT id, status, ifnull(error, '') AS error, finished_at,"
+                " json_extract(payload, '$.source') AS source,"
+                " json_extract(payload, '$.print_id') AS print_id,"
+                " json_extract(payload, '$.card_id') AS card_id,"
+                " json_extract(result, '$.number') AS number,"
+                " json_extract(result, '$.revision') AS revision,"
+                " json_extract(result, '$.theme') AS theme, json_extract(result, '$.title') AS title,"
+                " json_extract(result, '$.approval') AS approval,"
+                " json_extract(result, '$.rejection') AS rejection,"
+                " json_extract(result, '$.images') AS images, json_extract(result, '$.wb') AS wb"
+                " FROM jobs WHERE " + where + " ORDER BY number DESC LIMIT ?", (limit,)).fetchall()  # fmt: skip
+        out = []
+        for row in rows:
+            item = dict(row)
+            for key in ("images", "wb"):
+                item[key] = json.loads(item[key]) if item[key] else {}
+            item["error"] = item["error"][:300]
+            out.append(item)
+        return out
+
+    def wb_catalog_photo_jobs(self) -> dict[str, list[dict[str, Any]]]:
+        """Photo redraws of the main store's catalogue prints, by article: our own mark of what is done."""
+        with self._conn() as db:
+            rows = db.execute(
+                "SELECT json_extract(payload, '$.print_id') AS print_id, id, status, ifnull(error, '') AS error,"
+                " finished_at, json_extract(payload, '$.revision') AS revision,"
+                " json_extract(result, '$.approval') AS approval,"
+                " json_extract(payload, '$.topic') AS topic FROM jobs WHERE product = 'tee_wb'"
+                " AND json_extract(payload, '$.kind') = 'wb_photos'"
+                " AND json_extract(payload, '$.source') = 'catalog' ORDER BY number"
+            ).fetchall()
+        out: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            item = dict(row)
+            item["error"] = item["error"][:300]
+            out.setdefault(item.pop("print_id"), []).append(item)
+        return out
+
+    def wb_photo_rows(self, view: str = "all", limit: int = 10000) -> list[dict[str, Any]]:
+        """Cards on WB with the state of their photo redraw. view: plain | redrawn | all."""
+        with self._conn() as db:
+            redraws: dict[str, dict[str, Any]] = {}
+            for row in db.execute(
+                "SELECT json_extract(payload, '$.card_id') AS card, id, status, ifnull(error, '') AS error,"
+                " finished_at, json_extract(payload, '$.revision') AS revision FROM jobs WHERE product = 'tee_wb'"
+                " AND json_extract(payload, '$.kind') = 'wb_photos' ORDER BY number"
+            ):
+                item = dict(row)
+                redraws[item["card"]] = {"job": item["id"], "status": item["status"],
+                                         "error": item["error"][:300], "finished_at": item["finished_at"],
+                                         "revision": item["revision"]}  # fmt: skip
+            rows = db.execute(
+                "SELECT id, design_number, json_extract(payload, '$.theme') AS theme,"
+                " json_extract(result, '$.text.title') AS title,"
+                " json_extract(result, '$.config.algorithm') AS algorithm,"
+                " json_extract(result, '$.photo_redraws') AS redraws,"
+                " json_extract(result, '$.vendor_codes') AS codes,"
+                " json_extract(result, '$.images') AS images FROM jobs"
+                " WHERE product = 'tee_wb' AND status = 'done'"
+                " AND json_extract(payload, '$.kind') = 'wb_card' AND id IN (" + self._WB_SENT + ")"
+                " ORDER BY number DESC LIMIT ?", (limit,)).fetchall()  # fmt: skip
+        out = []
+        for row in rows:
+            item = dict(row)
+            for key in ("codes", "images"):
+                item[key] = json.loads(item[key]) if item[key] else {}
+            item["redraws"] = item["redraws"] or 0
+            item["redraw"] = redraws.get(item["id"])
+            if view == "plain" and (item["redraws"] or item["redraw"]):
+                continue
+            if view == "redrawn" and not (item["redraws"] or item["redraw"]):
+                continue
+            out.append(item)
+        return out
+
+    def requeue_card(self, job_id: str, result: dict[str, Any]) -> None:
+        """A finished card goes back into the queue with the steps that are kept; it continues from there."""
+        with self._conn() as db:
+            db.execute(
+                "UPDATE jobs SET status = 'pending', stage = 'queued', error = NULL, finished_at = NULL,"
+                " attempts = 0, available_at = NULL, result = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(result, ensure_ascii=False), _iso(_now()), job_id),
+            )
+
     def wb_card_sent(self, card_id: str) -> bool:
         with self._conn() as db:
             return db.execute(self._WB_SENT + " AND value = ? LIMIT 1", (card_id,)).fetchone() is not None
@@ -464,14 +639,18 @@ class JobRepository:
             ).fetchall()
         return [row["title"] for row in rows]
 
-    def claim_next(self, product: str | None = None) -> Job | None:
+    def claim_next(self, product: str | None = None, skip_kinds: tuple[str, ...] = ()) -> Job | None:
         """Атомарно берёт готовую к запуску pending-задачу: сначала короткие (сертификаты, hi-res по заказам),
         потом карточки — иначе тысяча карточек в очереди держит привязку сертификатов; внутри — самую старую.
 
         Принты одной тематики (payload.theme_key) — строго по одному: пока в тематике товара есть running-задача,
         следующая не берётся. Так каждый принт видит уже нарисованные (drawn_titles) и не повторяет их;
-        разные тематики идут параллельно."""
+        разные тематики идут параллельно. skip_kinds — типы задач, чей потолок в воркере уже занят."""
         now = _iso(_now())
+        skip = (
+            " AND ifnull(json_extract(payload, '$.kind'), 'card') NOT IN (" + ", ".join("?" * len(skip_kinds)) + ")"
+            if skip_kinds else ""
+        )
         with self._lock, self._conn() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -486,8 +665,9 @@ class JobRepository:
                 " AND json_extract(discovery.payload, '$.kind') = 'wb_discover'"
                 " AND discovery.status IN ('pending', 'running')))"
                 # Card generation goes last: a publication or a short job never waits behind hundreds of cards.
+                + skip
                 + " ORDER BY ifnull(json_extract(payload, '$.kind'), 'card') IN ('card', 'wb_card'), number LIMIT 1",
-                (now, product) if product else (now,),
+                ((now, product) if product else (now,)) + tuple(skip_kinds),
             ).fetchone()
             if row is None:
                 db.execute("COMMIT")

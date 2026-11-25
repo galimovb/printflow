@@ -26,7 +26,8 @@ GALLERY_ANALYSIS = (
     "colors prints different ink on each, so never the other color or a photo with both), straight and upright, "
     "then the largest and sharpest. A flat lay or a child model is fine; a back, collage or infographic never.\n"
     '- recolor: {{"white":"...","black":"..."}}, one action per shirt color so the print of print_source keeps '
-    "its look and meaning on that shirt: none | outlines | lettering | lettering_and_outlines | invert_flat | "
+    "its look and meaning on that shirt: none | outlines | lettering | lettering_and_outlines | ink | invert_flat "
+    "| "
     "tone. Vanishing ink lies on bare fabric and is close to the shirt color: on black, black and very dark "
     "colors (dark purple, brown, red, navy); on white, white and very pale colors (pale yellow, light gray, "
     "pastels). Ink on another colored area of the print never vanishes (black text on a pink label, black "
@@ -34,7 +35,10 @@ GALLERY_ANALYSIS = (
     "simply show the fabric. First picture the print exactly as it is on each shirt color: if it looks right "
     "there, with nothing important lost, that color is none, whichever color the seller's shirt was; a change "
     "is only for what would really vanish. outlines: thin vanishing contour lines; lettering: vanishing letters "
-    "and numbers; lettering_and_outlines: both. invert_flat: a flat one-color logo, silhouette or lettering with no "
+    "and numbers; lettering_and_outlines: both. ink: the vanishing ink includes filled shapes, icons or "
+    "silhouettes on the bare fabric, not only letters and lines, while the rest of the print is colored and stays "
+    "as it is (a red no-camera sign whose camera is black: on black fabric that camera disappears). "
+    "invert_flat: a flat one-color logo, silhouette or lettering with no "
     "shading, "
     "all in vanishing ink; it takes the contrast ink. tone: a photo, portrait, halftone, engraving or shaded "
     "drawing whose vanishing ink carries the picture; it is made again for that fabric, never as a negative. "
@@ -44,7 +48,8 @@ GALLERY_ANALYSIS = (
     "Examples: a flag skull with a thin black outline is none for white and outlines for black; a black halftone "
     "portrait is tone for black; a white one-color skull logo is invert_flat for white; a colored character with "
     "a black slogan and a black name above a red car are lettering for black; a navy plate with a white crown is "
-    "none for black; thin dark purple line art is outlines for black.\n"
+    "none for black; thin dark purple line art is outlines for black; a red circle with a black camera "
+    "inside and black lettering is ink for black.\n"
     "- front_print (bool): the front carries a print; a tiny neck logo alone does not count.\n"
     '- theme_match (bool), theme_reason (Russian): the artwork itself fits the theme "{theme}", whatever the '
     "title says.\n"
@@ -100,7 +105,9 @@ def extract_print_prompt(expected_print: str = "", feedback: str = "") -> str:
         "prints and seller text, stickers or watermarks; add, remove or restyle nothing. Faces and skin stay "
         "smooth continuous ink. Openings where the shirt shows through (the eye sockets of a skull, the inside "
         "of O, A or B, gaps between shapes) are background, never white or black ink, even when they match the "
-        "shirt; stripes, stars, highlights and fills drawn in the print stay ink. "
+        "shirt; stripes, stars, highlights and fills drawn in the print stay ink. Copy only the words the print itself "
+        "shows: a word that is blurred, covered, cut off or unreadable in the photo is drawn exactly as it looks "
+        "there, and words such as «blurred», «censored» or «hidden» are never written in its place (6212). "
         + PRINT_BACKGROUND
         + "Crop close around the artwork."
     )
@@ -115,13 +122,23 @@ VANISHING_INK = {
 # The gallery analysis only picks one of these, so the same print always gets the same instruction.
 # Only invert_flat recolors a whole shape (flat one-color logos); a photo or portrait is redrawn by tone, never
 # inverted, because a negative breaks it.
+# Only the ink colour changes: on 2026-11-13 hollow «BRYANT» came back as solid white letters (8373) and the inner
+# highlights of «ANAHIT» were filled in (8223), so every action repeats that nothing is filled in or hollowed out.
+KEEP_SHAPE = (
+    "; the letters keep their exact outline, stroke weight and every opening: a hollow or outlined letter stays "
+    "hollow with bare fabric inside, the gaps of worn or distressed type stay open, and a filled letter stays "
+    "filled - nothing is filled in, thickened or hollowed out"
+)
 RECOLOR_ACTIONS = {
     "outlines": "turn only the thin {ink} outlines and contour lines that touch the bare fabric into {visible}; "
-    "fills, shading, faces, eyes and lettering stay as they are",
+    "fills, shading, faces, eyes and lettering stay as they are" + KEEP_SHAPE,
     "lettering": "turn only the {ink} letters and numbers that touch the bare fabric into {visible}, same font "
-    "and shape; drawings, faces and outlines stay as they are",
+    "and shape; drawings, faces and outlines stay as they are" + KEEP_SHAPE,
     "lettering_and_outlines": "turn the {ink} letters, numbers and thin outlines that touch the bare fabric into "
-    "{visible}, same shape; fills, shading, faces and eyes stay as they are",
+    "{visible}, same shape; fills, shading, faces and eyes stay as they are" + KEEP_SHAPE,
+    "ink": "turn every bit of {ink} ink lying on the bare fabric into {visible} - letters, numbers, outlines and "
+    "filled shapes, icons or silhouettes alike - each keeping its exact shape and openings; whatever lies on a "
+    "colored area of the print keeps its own color, and nothing else changes" + KEEP_SHAPE,
     "invert_flat": "this is a flat one-color logo, silhouette or lettering: turn all of its {ink} ink into solid "
     "{visible} of exactly the same shape; openings and gaps stay empty canvas",
     "tone": "the same picture made for a {shirt} shirt so it looks the same there, NOT a negative: {tone}; "
@@ -131,7 +148,10 @@ RECOLOR_ACTIONS = {
 # Which parts of the picture carry ink on each shirt: the picture keeps its light and dark, the fabric fills in.
 TONE = {
     "black": "what looks light in the original (skin, highlights, white areas) becomes white ink and what looks "
-    "dark (hair, shadows, black clothes) becomes empty canvas where the black fabric shows",
+    "dark (hair, shadows, black clothes) becomes empty canvas where the black fabric shows; but the main subject "
+    "itself never disappears: a dark animal, figure or silhouette that would melt into the fabric keeps its whole "
+    "shape in a light tint with its details drawn inside, and only the background, shadows and the space around it "
+    "become empty canvas (7130: a black cat became invisible and only the fish were left)",
     "white": "what looks dark in the original (hair, shadows, black areas) becomes black ink and what looks "
     "light (skin, highlights) becomes empty canvas where the white fabric shows",
 }
@@ -165,7 +185,9 @@ def recolor_print_prompt(color: str, action: str, feedback: str = "", ratio: flo
     prompt = (
         f"artwork.png is a T-shirt print centered on a #90EE90 canvas. Make its version for a {color.upper()} "
         f"shirt with exactly this change and nothing else: {recolor_change(color, action)}. Every other color, "
-        "line, letter and proportion stays exactly as it is; white, gray and black stay neutral, with no green "
+        "line, letter and proportion stays exactly as it is; the ink itself changes color: no contour, halo, "
+        "stroke or shadow is ever added around letters, shapes or the picture, and none is removed. White, gray "
+        "and black stay neutral, with no green "
         f"tint. The artwork keeps the same rectangle on the canvas{shape}, nothing extended or cropped, the margins "
         "flat #90EE90."
     )
@@ -181,9 +203,12 @@ def recolor_need_prompt(colors: list[str]) -> str:
     schema = ", ".join(f'"{c}":{{"lost":bool,"reason":"..."}}' for c in colors)
     return (
         f"{listing}. For each, decide whether anything important of the design is lost because it blends into the "
-        "fabric: letters, numbers, outlines, faces or the picture itself. Ink on a printed background, panel or "
-        "frame of the print's own stays visible, and small dark or light details inside a picture that still reads "
-        f"are not lost. Return JSON {{{schema}}}."
+        "fabric: letters, numbers, outlines, faces or the picture itself. Judge it by how light the ink is against "
+        "that fabric, not by what the design is: a drawing, sketch or silhouette in ink nearly as dark as a black "
+        "shirt (or nearly as pale as a white one) over most of its area is lost just like lettering would be "
+        "(6558: a charcoal face on black fabric was kept as it was and could not be seen). Ink on a printed "
+        "background, panel or frame of the print's own stays visible, and small dark or light details inside a "
+        f"picture that still reads are not lost. Return JSON {{{schema}}}."
     )
 
 
@@ -213,6 +238,11 @@ def verify_prints_prompt(keys: list[str], expected_print: str = "", changes: dic
         "shirt-color version any change beyond the requested one or one that alters the look or meaning (a "
         "negative photo or portrait, an inverted plate, badge or multi-color logo, recolored flags, changed "
         "faces, filled outlines, unreadable lettering). "
+        "Look inside the letters and lines themselves, not only at their color: compare every opening of IMAGE 1 "
+        "with the file. Reject a letter or shape whose hollow inside, inner contour, highlight or worn gap has "
+        "been filled in, a thin stroke that has become a solid block, a solid shape that has become an outline, "
+        "and strokes made thicker or thinner (8725: the recolor filled the insides of «С» and «НО БЕЗ» "
+        "and the check passed it because their color and position were right). "
         "Allowed: brighter and cleaner colors, removed fabric and light, straightened perspective, cleaner edges "
         "and exactly the requested change. "
         f"{expected}Return JSON {{{schema}}}."

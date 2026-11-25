@@ -53,6 +53,7 @@ class RedrawImages:
         self.audience = audience
         self.accepted = accepted
         self.reject_prints = False
+        self.reject_color = None
         self.lost = {}  # recolor_needed: colors whose print loses nothing on its fabric are set False here
         self.frame_check = True
         self.frame_redraw = True
@@ -92,7 +93,10 @@ class RedrawImages:
     async def verify_prints(self, source, prints, expected="", changes=None):
         self.calls.append(("verify", tuple(prints)))
         reason = "seller poster instead of actual ink" if self.reject_prints else ""
-        return {key: {"accepted": not self.reject_prints, "reason": reason} for key in prints}
+        out = {key: {"accepted": not self.reject_prints, "reason": reason} for key in prints}
+        if self.reject_color in out:  # one color whose every redraw comes back wrong
+            out[self.reject_color] = {"accepted": False, "reason": "залиты просветы внутри букв"}
+        return out
 
     async def live_photo(
         self, product, art, color, index, audience="unisex", pose=None, geometry=None, seed=0, scene=None, person=None
@@ -121,7 +125,7 @@ def temporary_keys(studio):
     return [key for key in studio.storage.objects if key.startswith("tee-temporary-storage/")]
 
 
-async def queued_card(tmp, sources, algorithm="source_redraw", models=None, templates=None):
+async def queued_card(tmp, sources, algorithm="source_redraw", models=None, templates=None, regular_fit=False):
     repo = new_repository(tmp)
 
     async def search(*_):
@@ -134,6 +138,11 @@ async def queued_card(tmp, sources, algorithm="source_redraw", models=None, temp
     root, _ = studio.campaign(["кот"], 20, design_limit=1, algorithm=algorithm)[0]
     result = await studio.discovery(root, lambda *_: None)
     job = repo.get(result["cards"][0]["id"])
+    # Existing tests model frozen jobs from before the garment replacement option.
+    # New-fit tests explicitly opt in and exercise both front and blank back redraws.
+    if not regular_fit:
+        job.payload['config'].pop('template_regular_fit', None)
+        job.payload['config'].pop('template_fit_reference', None)
 
     def save(stage, value):
         repo.save_progress(job.id, stage=stage, result=value)

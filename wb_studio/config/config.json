@@ -216,12 +216,54 @@
     ],
     "garment_color": "black"
   },
-  "gallery_revision": "regular-fit-men-closer-drape-women-v31",
+  "gallery_revision": "regular-fit-men-closer-drape-women-v32",
+  "template_regular_fit": true,
+  "template_fit_reference": "garment-fit-regular-20261123.png",
   "hero_templates": {
     "white": "assets/hero/white-v1.png",
     "black": "assets/hero/black-v1.png"
   },
   "color_attribute_id": 14177449,
   "description_product_facts": "Футболка из 100% хлопка. Прямой крой, короткие рукава, круглый вырез. Принт нанесён методом DTF-печати. Рекомендуется бережная стирка.",
-  "hero_calibration": "assets/hero/calibration.json"
+  "hero_calibration": "assets/hero/calibration.json",
+  "ozon": {
+    "_note": "Выкладка готовых WB-карточек на Ozon. Значения повторяют старый пайплайн ozon-tee: категория, тип, цены, упаковка и справочные атрибуты. Ключи кабинета — NADEL_STORE_OZON_CLIENT_ID и NADEL_STORE_OZON_CLIENT_SECRET.",
+    "category_id": 200000933,
+    "type_id": 93244,
+    "_certificate_note": "«Футболка с принтами 2», сертификат соответствия кабинета Nadel-store, действует до 17.03.2029. Без привязки Ozon держит одежду заблокированной: «Не подтверждены документы качества».",
+    "certificate_id": 2763463,
+    "sizes": ["XS", "S", "M", "L", "XL", "XXL", "3XL"],
+    "_group_note": "Сколько дизайнов попадает в одну карточку Ozon. WB-группа больше (10), поэтому она режется на части: 6 дизайнов — это 12 плиток в «Цвет» и 84 товара в объединении.",
+    "group_designs": 6,
+    "price": {
+      "M": "2499",
+      "default": "2700"
+    },
+    "vat": "0",
+    "package": {
+      "width_mm": 300,
+      "height_mm": 25,
+      "depth_mm": 250,
+      "weight_g": 200
+    },
+    "batch_size": 100,
+    "attributes": {
+      "4503": [{ "dictionary_value_id": 39116, "value": "Базовая коллекция" }],
+      "4496": [{ "dictionary_value_id": 62174, "value": "Хлопок" }],
+      "4604": [{ "value": "100% хлопок" }],
+      "4495": [{ "dictionary_value_id": 30937, "value": "На любой сезон" }],
+      "4300": [{ "dictionary_value_id": 44412, "value": "Пакет" }],
+      "9661": [{ "value": "1" }],
+      "4655": [{ "value": "Бережная стирка" }],
+      "10400": [{ "dictionary_value_id": 970892977, "value": "14 дней" }],
+      "22232": [
+        {
+          "dictionary_value_id": 972203594,
+          "value": "6109100000 - Майки, фуфайки с рукавами и прочие нательные фуфайки трикотажные, из хлопчатобумажной пряжи, машинного или ручного вязания."
+        }
+      ],
+      "23536": [{ "value": "true" }],
+      "4389": [{ "dictionary_value_id": 90295, "value": "Россия" }]
+    }
+  }
 }

@@ -42,14 +42,16 @@ class Templates:
 
 
 class TemplatePipelineTest(unittest.TestCase):
-    def run_card(self, audience, frame_plan=None, spoiled=(), frame_check=True, frame_redraw=True):
+    def run_card(self, audience, frame_plan=None, spoiled=(), frame_check=True, frame_redraw=True, recolor=None,
+                 reject_color=None):
         async def run():
             with TempDir() as tmp:
                 templates = Templates()
                 studio, _, job, save = await queued_card(tmp, [listing(6)], "template_mockup", templates=templates)
-                generator = RedrawImages(selected=(0, 2), audience=audience, shirt_color="white")
+                generator = RedrawImages(selected=(0, 2), audience=audience, shirt_color="white", recolor=recolor)
                 generator.frame_plan = frame_plan
                 generator.spoiled = list(spoiled)
+                generator.reject_color = reject_color
                 generator.frame_check = frame_check
                 generator.frame_redraw = frame_redraw
                 with patch(GENERATOR, return_value=generator):
@@ -185,11 +187,49 @@ class TemplatePipelineTest(unittest.TestCase):
         self.assertEqual(result["analysis"]["recolor"]["black"], "invert_flat")  # the analysis said none
         self.assertFalse([c for c in generator.calls if c[0] in ("tone",) or c == ("recolor", "black")])
 
+    def test_a_recolor_is_redrawn_twice_and_then_that_color_is_dropped(self):
+        """Every redraw of the white version came back wrong: the card goes out in black alone (2026-11-14)."""
+        result, generator, _ = self.run_card("female", reject_color="white")
+        recolors = [call for call in generator.calls if call == ("recolor", "white")]
+        self.assertEqual(len(recolors), 3)  # MAX_RECOLOR_ATTEMPTS
+        self.assertEqual(result["colors"], ["black"])
+        self.assertEqual(list(result["images"]), ["black"])
+        self.assertIn("white", result["dropped_colors"])
+        self.assertEqual(set(result["print_variants"]), {"black"})
+
+    def test_a_photo_print_still_gets_both_colors(self):
+        """The tone redraw stays: dropping that color cost a quarter of the cards (2026-11-14)."""
+        result, generator, _ = self.run_card("female", recolor={"white": "none", "black": "tone"})
+        self.assertEqual(result["colors"], ["white", "black"])
+        self.assertEqual(sorted(result["images"]), ["black", "white"])
+        self.assertIn(("tone", "black"), generator.calls)
+
     def test_an_unusable_plan_keeps_one_series(self):
         result, generator, templates = self.run_card("male", {"photos": [{"index": 0, "view": "back"}], "order": [0]})
         self.assertEqual(result["template_frames"], [])
         self.assertEqual(sorted(p for p in templates.photos if p[0] != "shot"),
                          sorted(("male", color, slot) for color in ("white", "black") for slot in TEMPLATE_SLOTS))  # fmt: skip
+
+    def test_known_back_hero_cannot_be_printed_or_be_first_even_if_model_calls_it_front(self):
+        answer = {"photos": [{"index": i, "view": "front", "chest_clear": True} for i in range(8)],
+                  "order": [0, 2, 3, 4, 5]}
+        original = Templates.candidates
+
+        def candidates(library, audience, seed, count=8):
+            shots = original(library, audience, seed, count)
+            shots[0] = TemplateShot("female", 79, 1)
+            return shots
+
+        for order in ([0, 2, 3, 4, 5], [2, 0, 3, 4, 5]):
+            with self.subTest(order=order), patch.object(Templates, "candidates", candidates):
+                result, _, _ = self.run_card("female", answer | {"order": order})
+            plan = result["template_frames"]
+            self.assertTrue(plan[0]["draw"])
+            self.assertNotEqual(plan[0]["series"], 79)
+            self.assertTrue(all(not shot["draw"] for shot in plan if shot["slot"] == 4))
+            self.assertTrue(all(not shot["draw"] for shot in plan if shot["series"] == 79))
+            if order[0] == 2:
+                self.assertEqual(plan[1], {"gender": "female", "series": 79, "slot": 1, "draw": False})
 
 
 class TemplateCollageTest(unittest.TestCase):
@@ -278,6 +318,14 @@ class RecolorActionTest(unittest.TestCase):
         with patch.object(generator, "chat_json", chat_json):
             analysis = asyncio.run(generator.analyze_gallery([image()], "черепа"))
         self.assertEqual(analysis["recolor"], {"white": "none", "black": "outlines"})
+
+    def test_ink_changes_every_vanishing_part_and_adds_no_outline(self):
+        text = recolor_print_prompt("black", "ink")
+        self.assertIn("filled shapes, icons or silhouettes", text)
+        self.assertIn("keeps its own color", text)  # whatever lies on a colored area is left alone
+        self.assertIn("nothing is filled in", text)  # hollow letters stay hollow
+        for action in RECOLOR_ACTIONS:
+            self.assertIn("no contour, halo, stroke or shadow is ever added", recolor_print_prompt("white", action))
 
     def test_all_is_gone_so_no_print_is_inverted(self):
         self.assertNotIn("all", RECOLOR_ACTIONS)
@@ -437,6 +485,41 @@ class PrintCleanupTest(unittest.TestCase):
         out = Image.open(io.BytesIO(despill(raw))).convert("RGBA")
         self.assertEqual(out.getpixel((10, 10)), (90, 90, 90, 255))
         self.assertEqual(out.getpixel((25, 10)), (20, 170, 40, 255))
+
+
+class FilledCountersTest(unittest.TestCase):
+    """A recolor keeps the holes inside the ink; filling them is caught by pixels, with no request."""
+
+    @staticmethod
+    def ring(hole: bool, color=(10, 10, 10, 255)) -> bytes:
+        import io
+
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((40, 40, 260, 260), fill=color)
+        if hole:
+            draw.ellipse((110, 110, 190, 190), fill=(0, 0, 0, 0))  # the counter of an «О»
+        raw = io.BytesIO()
+        image.save(raw, "PNG")
+        return raw.getvalue()
+
+    def test_a_counter_filled_in_by_the_recolor_is_found(self):
+        from printflow.wb_studio.domain.print_tone import filled_counters
+
+        base, good = self.ring(hole=True), self.ring(hole=True, color=(250, 250, 250, 255))
+        self.assertIsNone(filled_counters(base, good))  # only the ink color changed
+        found = filled_counters(base, self.ring(hole=False, color=(250, 250, 250, 255)))
+        self.assertIsNotNone(found)
+        self.assertLess(found["holes_left"], 0.7)
+        self.assertGreater(found["ink_growth"], 1.03)
+
+    def test_a_print_without_holes_is_never_flagged(self):
+        from printflow.wb_studio.domain.print_tone import filled_counters
+
+        solid = self.ring(hole=False)
+        self.assertIsNone(filled_counters(solid, self.ring(hole=False, color=(250, 250, 250, 255))))
 
 
 class VanishingInkTest(unittest.TestCase):

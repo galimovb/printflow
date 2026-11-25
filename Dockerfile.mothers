@@ -1,0 +1,7 @@
+FROM ozon-shopper:latest
+WORKDIR /app
+COPY server/__init__.py server/prompts.py server/print_generation.py server/print_raster.py server/
+COPY printflow printflow
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PRINTFLOW_LOG_DIR=/out/logs
+ENTRYPOINT ["python", "-m", "printflow.scripts.mothers_batch_worker"]
+CMD ["run", "--input", "/input/manifest.json", "--state", "/state", "--output", "/out", "--workers", "4"]

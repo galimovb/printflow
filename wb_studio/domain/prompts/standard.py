@@ -52,6 +52,8 @@ PRODUCT_SHOOT = (
     "Change only the scene and camera framing. Do not redraw the illustration "
     "from another viewpoint, widen, shorten, rotate or independently rescale it. "
     "The print follows the shirt surface and torso angle, never the image canvas. "
+    "The artwork is printed only on the FRONT chest; the back and sleeves are completely plain. "
+    "For model photos show the front of the shirt and its chest print to the camera. "
     "Artwork perspective inside the illustration stays unchanged; only the garment surface bends. "
     "IMAGE 1 is the authority for the product; an optional white-shirt scene controls only "
     "the person and location, never the artwork or print dimensions."

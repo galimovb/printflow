@@ -1,0 +1,80 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WB Studio — принты</title>
+<link rel="stylesheet" href="/studio/wb/studio.css">
+<style>
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.card{border:1px solid var(--line);border-radius:10px;padding:8px;background:var(--panel);position:relative}
+.card.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.card .pick{position:absolute;top:10px;left:10px;z-index:2;width:18px;height:18px;cursor:pointer}
+.card .ph{width:100%}.card .files{display:flex;gap:6px}.card .file{position:relative;flex:1;min-width:0}
+.card .file .pick{position:absolute;top:6px;left:6px}
+.card .meta{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.35}
+.card b{font-size:13px}
+</style>
+<header></header>
+<main>
+<div class="bar">
+<div class="seg" id="views"><button data-v="on_wb" class="on">На WB</button><button data-v="waiting">Ждут выкладки</button><button data-v="all">Все</button></div>
+<input id="find" type="search" placeholder="Поиск по номеру или теме">
+<label><input id="only2" type="checkbox"> только с перекраской</label>
+<span class="count" id="summary"></span><span class="grow"></span><span id="cost" class="hint"></span>
+<button class="secondary" id="clear">Снять выбор</button>
+<button id="redraw" disabled>Перерисовать файлы</button>
+<button class="secondary" id="refresh">Обновить</button>
+</div>
+<div class="grid" id="list"></div>
+</main>
+<script src="/studio/wb/studio-common.js"></script>
+<script>
+const el=id=>document.getElementById(id),node=WB.node;let rows=[],view='on_wb';const picked=new Map();
+const RU={white:'белая',black:'чёрная'};
+const ACTION={none:'без перекраски',invert_flat:'инверсия кодом',tone:'вырезан под ткань',lettering:'надписи',
+  outlines:'контуры',lettering_and_outlines:'надписи и контуры',ink:'вся пропадающая краска',keyline:'обводка',all:'всё'};
+const PRICE=0.034; // один файл: вырезка или перекраска ($0,023-0,025) плюс проверка ($0,009)
+function skeleton(){const b=el('list');b.replaceChildren();for(let i=0;i<12;i++){const c=node('div',undefined,'card');
+const s=node('div',undefined,'sk');s.style.cssText='width:100%;height:250px';c.append(s);b.append(c)}}
+function shown(){const q=el('find').value.trim().toLowerCase(),only=el('only2').checked;
+return rows.filter(r=>(!q||String(r.number).includes(q)||(r.theme||'').toLowerCase().includes(q))
+  &&(!only||Object.values(r.recolor||{}).some(a=>a&&a!=='none')))}
+function render(){const list=shown();
+const total=rows.reduce((n,r)=>n+Object.keys(r.prints||{}).length,0);
+el('summary').textContent=`${total} файлов принтов у ${rows.length} карточек · показано карточек: ${list.length} · выбрано файлов: ${picked.size}`;
+const b=el('list');
+if(!list.length){b.replaceChildren(node('div','Здесь пусто.','panel empty'));done();return}
+WB.feed(b,list,r=>{const anyPicked=['white','black'].some(c2=>picked.has(r.id+':'+c2));
+const c=node('div',undefined,'card'+(anyPicked?' sel':''));
+const files=node('div',undefined,'files');
+for(const color of ['white','black']){const url=(r.prints||{})[color];if(!url)continue;
+const key=r.id+':'+color,box=node('div',undefined,'file');
+const cb=node('input');cb.type='checkbox';cb.className='pick';cb.checked=picked.has(key);cb.disabled=!r.on_wb;
+cb.title=r.on_wb?'Перерисовать этот файл':'Карточка ещё не на WB: перерисовка только для выложенных';
+cb.onchange=()=>{cb.checked?picked.set(key,{id:r.id,color}):picked.delete(key);render()};
+const ph=WB.photo(url,`${RU[color]} · ${ACTION[(r.recolor||{})[color]||'none']||(r.recolor||{})[color]}`,'print blur');
+ph.style.setProperty('--src',`url("${url}")`);box.append(cb,ph);files.append(box)}
+c.append(files);
+const meta=node('div',undefined,'meta');
+meta.append(node('b','№'+r.number),node('span',' '+(r.title||''),''));
+meta.append(node('div',r.theme||'','hint'));
+const chips=node('div');chips.append(WB.chip(r.on_wb?'на WB':'ждёт выкладки',r.on_wb?'ok':'warn'));
+if(r.approval==='approved'&&!r.on_wb)chips.append(WB.chip('одобрена','accent'));
+meta.append(chips);
+const src=node('a','исходник на WB');src.href=r.source_url;src.target='_blank';src.rel='noopener';meta.append(src);
+c.append(meta);return c},{chunk:40,note:'карточек'});
+done();}
+function done(){el('redraw').disabled=!picked.size;
+el('redraw').textContent=picked.size?`Перерисовать файлы (${picked.size})`:'Перерисовать файлы';
+el('cost').textContent=picked.size?`≈ $${(picked.size*PRICE).toFixed(2)} за ${picked.size} шт.`:'';}
+async function refresh(){skeleton();try{const d=await WB.api('/prints?view='+view);rows=d.prints;
+for(const key of [...picked.keys()])if(!rows.some(r=>r.id===picked.get(key).id))picked.delete(key);render()}catch(e){el('list').replaceChildren();WB.say(e.message,'error')}}
+for(const b of el('views').querySelectorAll('button'))b.onclick=()=>{for(const x of el('views').children)x.classList.toggle('on',x===b);
+view=b.dataset.v;WB.busy(b,refresh)};
+el('find').oninput=render;el('only2').onchange=render;
+el('clear').onclick=()=>{picked.clear();render()};
+el('refresh').onclick=()=>WB.busy(el('refresh'),refresh);
+el('redraw').onclick=()=>{const n=picked.size;
+if(!confirm(`Перерисовать файлов принтов: ${n}?\n\nКаждый файл вырежется или перекрасится заново и перезапишется в бакете под тем же именем.\nКадры карточки и карточка на WB не меняются.\nПримерно $${(n*PRICE).toFixed(2)}.`))return;
+WB.busy(el('redraw'),async()=>{const d=await WB.api('/prints/redraw',{files:[...picked.values()]});picked.clear();
+WB.say(`Поставлено на перерисовку: ${d.queued.length}`+(d.skipped.length?`, пропущено: ${d.skipped.length}`:''),'ok');
+await refresh()})};
+WB.start(refresh);
+</script></html>

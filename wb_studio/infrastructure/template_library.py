@@ -6,6 +6,8 @@ for the same slots, so a slot lists every name it may carry.
 """
 
 import random
+import json
+import asyncio
 from dataclasses import dataclass
 
 from printflow.domain.errors import PermanentError
@@ -25,7 +27,7 @@ BACK_HERO = {"female": {3, 16, 45, 46, 62, 79, 88, 90, 91}, "male": set()}
 FRONT_HERO_SLOT = 6
 # Photos deleted from the buckets (a third arm, found by eye in all 2472 photos on 2026-11-11): (series, slot), both
 # colors. The frame plan never offers them and the single-series fallback skips their series.
-REMOVED = {"female": {(72, 4), (49, 2), (99, 4)}, "male": set()}
+REMOVED = {"female": {(72, 4), (49, 2), (99, 4), (74, 4)}, "male": set()}
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,79 @@ class TemplateLibrary:
         self.storage = storage
         self.buckets = buckets
         self.series = series
+        self.imported = {}
+
+    async def register_frozen_plan(self, plan: list[dict], audience: str, colors: list[str]) -> list[dict]:
+        """Restore an explicitly selected replacement plan from the same owned template bank."""
+        if len(plan) != 4 or not plan[0].get('draw') or sum(not f.get('draw') for f in plan) != 1:
+            raise PermanentError('Нужны три передних и один задний шаблон; первый кадр передний')
+        if len({f.get('source_id') for f in plan}) != 4:
+            raise PermanentError('Шаблоны четырёх кадров должны различаться')
+        for index, frame in enumerate(plan):
+            if frame.get('gender') != audience or frame.get('bucket') != self.buckets[audience]:
+                raise PermanentError('Замена шаблона должна сохранять пол и исходную библиотеку')
+            files = frame.get('files', {})
+            if not set(colors).issubset(files):
+                raise PermanentError('В замене шаблона отсутствует цвет футболки')
+            if frame.get('series') != 10000 + index or frame.get('slot') != (1 if frame['draw'] else 4):
+                raise PermanentError('Неверный порядок сохранённых шаблонов')
+            for color in colors:
+                key = files[color]
+                if not isinstance(key, str) or not key.startswith('imports_') or '..' in key or not await self.storage.exists(frame['bucket'], key):
+                    raise PermanentError('Файл замены отсутствует в исходной библиотеке')
+            self.imported[(audience, frame['series'])] = {
+                'source_id': frame['source_id'], 'side': 'front' if frame['draw'] else 'back', 'files': dict(files)}
+        return plan
+
+    async def imported_plan(self, audience: str, seed: str, colors: list[str]) -> list[dict]:
+        """Use a manifest bank when the old six-photos-per-series layout no longer exists.
+
+        Each imported series is one pose in both fabrics. Its explicit side, not the legacy
+        slot/series number, decides whether the frame receives a print.
+        """
+        series = self.pick(audience, seed)
+        hero = FRONT_HERO_SLOT if series.number in BACK_HERO.get(series.gender, ()) else 1
+        bucket = self.buckets[series.gender]
+        if all([await self.storage.exists(bucket, f'series_{series.number}/{color}/{SLOT_NAMES[hero][0]}.png') for color in colors]):
+            return []
+        client = getattr(self.storage, 'client', None)
+        if client is None:
+            return []
+        listing = await asyncio.to_thread(client.list_objects_v2, Bucket=bucket, Delimiter='/')
+        prefixes = sorted((r['Prefix'] for r in listing.get('CommonPrefixes', []) if r['Prefix'].startswith('imports_')), reverse=True)
+        manifest = None
+        for prefix in prefixes:
+            key = prefix+'manifest.json'
+            if await self.storage.exists(bucket, key):
+                manifest = json.loads(await self.storage.get(bucket, key))
+                break
+        if manifest is None:
+            raise PermanentError(f'Нет старых серий и импортированного манифеста в {bucket}')
+        entries = {}
+        for row in manifest.get('templates', []):
+            if row.get('side') not in ('front', 'back') or row.get('color') not in colors:
+                continue
+            entry = entries.setdefault(row['source_id'], {'source_id':row['source_id'],'side': row['side'], 'files': {}})
+            if entry['side'] != row['side']:
+                raise PermanentError('Разные стороны двух цветов одного шаблона: '+row['source_id'])
+            if row.get('bucket', bucket) != bucket or not str(row.get('key', '')).startswith(prefix):
+                raise PermanentError('Неверный путь импортированного шаблона')
+            entry['files'][row['color']] = row['key']
+        valid = [entry for entry in entries.values() if set(entry['files']) == set(colors)]
+        front = [r for r in valid if r['side'] == 'front']
+        back = [r for r in valid if r['side'] == 'back']
+        if len(front) < 3 or not back:
+            raise PermanentError('В манифесте нужны три передних и один задний парный шаблон')
+        chooser = random.Random('imported:'+seed)
+        chosen_front = chooser.sample(front, 3)
+        poses = [chosen_front[0], chosen_front[1], chooser.choice(back), chosen_front[2]]
+        result = []
+        for index, entry in enumerate(poses):
+            number = 10000+index  # no collision with legacy BACK_HERO or REMOVED numbers
+            self.imported[(series.gender, number)] = entry
+            result.append({'gender':series.gender,'series':number,'slot':4 if entry['side']=='back' else 1,'draw':entry['side']=='front',
+                'source_id':entry['source_id'],'bucket':bucket,'files':dict(entry['files'])})
+        return result
 
     @classmethod
     def from_env(cls, storage, env) -> "TemplateLibrary":
@@ -95,6 +170,9 @@ class TemplateLibrary:
     async def shot(self, shot: TemplateShot, color: str) -> bytes:
         """The photo itself, as it is: the frame plan has already seen whether it shows the back."""
         bucket = self.buckets[shot.gender]
+        imported = self.imported.get((shot.gender, shot.series))
+        if imported:
+            return await self.storage.get(bucket, imported['files'][color])
         for name in SLOT_NAMES[shot.slot]:
             key = f"series_{shot.series}/{color}/{name}.png"
             if await self.storage.exists(bucket, key):

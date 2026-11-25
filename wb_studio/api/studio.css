@@ -24,9 +24,15 @@ header { position: sticky; top: 0; z-index: 10; background: var(--panel); border
 .wb-msg.error { color: var(--bad); } .wb-msg.ok { color: var(--ok); }
 .wb-out { font-size: 13px; color: var(--muted); background: none; border: 0; padding: 6px; }
 
-main { padding: 18px var(--gutter) 40px; max-width: 1400px; margin: 0 auto; }
+main { padding: 16px var(--gutter) 40px; max-width: 1400px; margin: 0 auto; }
 .page-head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin-bottom: 14px; }
 .page-head .lead { color: var(--muted); font-size: 14px; margin: 0; }
+
+/* The app header: tabs, then the page's own toolbar, both stay put while the list scrolls. */
+.app-head { position: sticky; top: 0; z-index: 12; background: var(--panel); border-bottom: 1px solid var(--line); }
+.app-head > header { position: static; border-bottom: 0; }
+.app-head .bar { margin: 0; padding: 8px var(--gutter) 10px; border-top: 1px solid var(--line2); }
+.app-head .bar .count { color: var(--muted); font-size: 13px; }
 
 /* controls */
 input, button, select, textarea { font: inherit; color: inherit; padding: 8px 12px; border: 1px solid var(--field);
@@ -44,6 +50,9 @@ label { display: inline-flex; gap: 6px; align-items: center; }
 
 /* toolbar above content */
 .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+/* a list that grows as it is scrolled: the sentinel sits under the last rendered item */
+.more { height: 1px; }
+.more-note { text-align: center; color: var(--muted); font-size: 13px; padding: 10px 0 2px; }
 .bar .grow { flex: 1; }
 .seg { display: inline-flex; border: 1px solid var(--field); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; background: var(--panel); color: var(--soft); }
@@ -93,6 +102,13 @@ table.grid { width: 100%; border-collapse: collapse; }
 .ph.mark img { outline: 3px solid var(--accent); outline-offset: -3px; }
 .ph.print img { object-fit: contain; padding: 6px; border: 1px solid var(--line); }
 .ph.print.white img { background: #fff; } .ph.print.black img { background: #000; }
+/* The print as it really is: no fabric behind it, over a blurred copy of itself on mid grey, so white ink,
+   black ink and cut-out edges are all visible at once. */
+.ph.print.blur a { position: relative; display: block; border-radius: 6px; overflow: hidden;
+  border: 1px solid var(--line); background: linear-gradient(135deg, #8d95a6, #c7cedb); }
+.ph.print.blur a::before { content: ""; position: absolute; inset: -16px;
+  background: var(--src) center / cover no-repeat; filter: blur(16px); opacity: .55; }
+.ph.print.blur img { position: relative; background: none; border: 0; padding: 8px; object-fit: contain; }
 
 /* details */
 .kv { display: grid; grid-template-columns: 170px 1fr; gap: 4px 10px; font-size: 14px; margin: 0; }

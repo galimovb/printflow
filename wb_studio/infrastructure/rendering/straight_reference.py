@@ -24,13 +24,18 @@ PRINT_TOP_CM = 5  # below the front collar seam
 def prepare_straight_reference(art, color, config=None):
     if color not in ("white", "black"):
         raise ValueError(color)
-    path = ROOT / f"{color}.png"
+    regular = bool((config or {}).get('template_regular_fit', False))
+    path = (ASSETS / 'straight-regular-v2' if regular else ROOT) / f"{color}.png"
+    # Existing regular flat: body x=276..924, collar bottom y=338, hem y=1120.
+    # Same 54 cm chest calibration keeps the 30 cm artwork at the same width share.
+    pixels_per_cm = 648 / 54 if regular else PX_PER_CM
+    collar_y = 338 if regular else FRONT_COLLAR_Y
     base = Image.open(path).convert("RGBA")
     artwork = load_print(io.BytesIO(art))
     width, height = print_size_cm(artwork.width / artwork.height)
-    px, py = round(width * PX_PER_CM), round(height * PX_PER_CM)
+    px, py = round(width * pixels_per_cm), round(height * pixels_per_cm)
     ink = artwork.convert("RGBA").resize((px, py), Image.Resampling.LANCZOS)
-    base.alpha_composite(ink, (CENTER_X - px // 2, round(FRONT_COLLAR_Y + PRINT_TOP_CM * PX_PER_CM)))
+    base.alpha_composite(ink, (CENTER_X - px // 2, round(collar_y + PRINT_TOP_CM * pixels_per_cm)))
     out = io.BytesIO()
     base.convert("RGB").save(out, format="PNG")
     return out.getvalue(), {
@@ -40,4 +45,5 @@ def prepare_straight_reference(art, color, config=None):
         "top_cm": PRINT_TOP_CM,
         "angle_degrees": 0,
         "template": str(path),
+        "fit": "regular" if regular else "oversize",
     }

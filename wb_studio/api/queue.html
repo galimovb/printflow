@@ -7,14 +7,13 @@ table.grid{min-width:880px}.err{font-size:13px;max-width:420px}
 </style>
 <header></header>
 <main>
-<div class="page-head"><h1>Очередь</h1><p class="lead" id="updated"></p></div>
 <div class="alert bad" id="alert" hidden></div>
 <div class="tiles" id="totals"></div>
 <div class="bar">
 <div class="seg" id="views"><button data-v="active" class="on">В работе и в очереди</button><button data-v="failed">Ошибки</button><button data-v="done">Готовые</button><button data-v="all">Все</button></div>
 <select id="kind"><option value="">Все задачи</option><option value="wb_card">Карточки</option><option value="wb_publish">Выкладка на WB</option><option value="wb_discover">Поиск по теме</option></select>
 <input id="find" type="search" placeholder="Тема или номер">
-<span class="grow"></span>
+<span class="count" id="updated"></span><span class="grow"></span>
 <button class="secondary" id="pickFailed">Выбрать все упавшие</button>
 <button id="retry" disabled>Перезапустить выбранные</button>
 <button class="secondary" id="refresh">Обновить</button>

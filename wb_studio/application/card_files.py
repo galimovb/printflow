@@ -42,6 +42,9 @@ class CardFiles:
         self.result = result
         self.persist = save
         self.last_stage = "started"
+        # Перерисовка фото пишет кадры под своим суффиксом (-r1, -r2): WB и CDN отдают новый файл,
+        # а прежняя галерея остаётся в бакете.
+        self.revision = ""
 
     def save(self, stage: str, result: dict) -> None:
         self.last_stage = stage
@@ -79,7 +82,7 @@ class CardFiles:
         image = Image.open(io.BytesIO(raw)).convert("RGB")
         if min(image.size) < MIN_PHOTO_SIDE:
             raise RuntimeError("Generated gallery image is too small")
-        name = f"{color}/{index + 1:02}"
+        name = f"{color}/{index + 1:02}{self.revision}"
         await self.put("mockups", f"{name}.png", raw)
         out = io.BytesIO()
         # Taller frames (2:3 mockup templates) lose more at the feet than above the head.

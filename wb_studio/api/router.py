@@ -11,7 +11,7 @@ from printflow.api.schemas import JobView
 from printflow.config import read_env
 from printflow.domain.errors import PermanentError
 from printflow.domain.models import JobStatus
-from printflow.wb_studio.config import default_colors
+from printflow.wb_studio.config import default_colors, load_config
 from printflow.wb_studio.domain.models import PRODUCT
 from printflow.wb_studio.paths import CONFIG_DIR
 
@@ -84,6 +84,47 @@ class SignIn(BaseModel):
     token: str = Field(min_length=1, max_length=500)
 
 
+class PrintFile(BaseModel):
+    id: str
+    color: str
+
+
+class RedrawPrints(BaseModel):
+    files: list[PrintFile] = Field(min_length=1, max_length=500)
+
+
+class RedrawPhotos(BaseModel):
+    # A line of the list: design number, vendor code or the card's own id.
+    cards: list[str] = Field(min_length=1, max_length=1000)
+
+
+class CatalogFilter(BaseModel):
+    q: str = Field(default="", max_length=200)
+    topic: str = Field(default="", max_length=200)
+    cluster: str = Field(default="", max_length=50)
+    status: str = Field(default="", max_length=200)
+    sort: str = Field(default="sales_desc", max_length=30)
+
+
+class RedrawCatalog(BaseModel):
+    """Either the listed catalogue articles, or the first `limit` prints of a filter."""
+
+    ids: list[str] = Field(default_factory=list, max_length=1000)
+    limit: int | None = Field(default=None, ge=1, le=1000)
+    filter: CatalogFilter = Field(default_factory=CatalogFilter)
+
+
+class PhotoDecision(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    approved: bool
+    reason: str = Field(default="", max_length=300)
+
+
+class OzonPublish(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=1000)
+    limit: int | None = Field(default=None, ge=1, le=10000)
+
+
 class RetryJobs(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=500)
 
@@ -133,6 +174,18 @@ def router(container):
     @r.get("/studio/wb/studio.css")
     def common_css():
         return Response(Path(__file__).with_name("studio.css").read_text(encoding="utf-8"), media_type="text/css")
+
+    @r.get("/studio/wb/prints", response_class=HTMLResponse)
+    def prints_page():
+        return Path(__file__).with_name("prints.html").read_text(encoding="utf-8")
+
+    @r.get("/studio/wb/photos", response_class=HTMLResponse)
+    def photos_page():
+        return Path(__file__).with_name("photos.html").read_text(encoding="utf-8")
+
+    @r.get("/studio/wb/ozon", response_class=HTMLResponse)
+    def ozon_page():
+        return Path(__file__).with_name("ozon.html").read_text(encoding="utf-8")
 
     @r.get("/studio/wb/review", response_class=HTMLResponse)
     def review_page():
@@ -377,6 +430,102 @@ def router(container):
                 }
             )
         return {"cards": cards, "auto_publish": read_env().get("PRINTFLOW_WB_AUTO_PUBLISH", "") in ("1", "true", "yes")}
+
+    @secure.get("/prints")
+    def prints(view: str = "on_wb"):
+        """Print files of finished cards: what goes to print, shown without any fabric behind it."""
+        rows = []
+        for row in container.wb_studio.prints_queue(view if view in ("on_wb", "waiting", "all") else "on_wb"):
+            source = row["source"]
+            gallery = source.get("images") or [source.get("image", "")]
+            index = row["print_source"]
+            rows.append({
+                "id": row["id"], "number": row["design_number"], "theme": row["theme"] or "",
+                "title": row["title"] or "", "source_url": source.get("url", ""),
+                "seller_photo": gallery[index] if isinstance(index, int) and index < len(gallery) else gallery[0],
+                "prints": row["prints"], "recolor": row["recolor"], "approval": row["approval"],
+                "on_wb": row["on_wb"], "finished_at": row["finished_at"],
+            })
+        return {"prints": rows}
+
+    @secure.post("/prints/redraw")
+    def redraw_prints(body: RedrawPrints):
+        """Cut the chosen print files out again; the frames and the cards on WB stay as they are."""
+        return container.wb_studio.redraw_prints([f.model_dump() for f in body.files])
+
+    @secure.get("/photos")
+    def photos(view: str = "all"):
+        """Cards on WB and what their photo redraw is doing."""
+        rows = []
+        for row in container.wb_studio.photo_queue(view if view in ("plain", "redrawn", "all") else "all"):
+            rows.append({
+                "id": row["id"], "number": row["design_number"], "theme": row["theme"] or "",
+                "title": row["title"] or "", "codes": row["codes"], "images": row["images"],
+                "algorithm": row["algorithm"] or "", "redraws": row["redraws"], "redraw": row["redraw"],
+            })  # fmt: skip
+        return {"cards": rows}
+
+    @secure.post("/photos/redraw")
+    def redraw_photos(body: RedrawPhotos):
+        """Draw the gallery of the listed cards again and replace it on WB. Only the photos change."""
+        return container.wb_studio.enqueue_photo_redraw(body.cards)
+
+    @secure.get("/photos/review")
+    def photo_review(view: str = "waiting"):
+        """Drawn galleries waiting for a person: nothing of these has been sent to WB yet."""
+        return {"jobs": container.wb_studio.photo_review(view if view in ("waiting", "done", "all") else "waiting")}
+
+    @secure.post("/photos/decide")
+    def decide_photos(body: PhotoDecision):
+        """Approve the drawn gallery (the queue replaces it on WB) or reject it."""
+        return container.wb_studio.decide_photos(body.ids, body.approved, body.reason.strip())
+
+    @secure.get("/catalog/summary")
+    async def catalog_summary():
+        """Themes and clusters of the main store's catalogue: the filters of the redraw page."""
+        try:
+            return await container.wb_studio.catalog_summary()
+        except PermanentError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @secure.get("/catalog")
+    async def catalog(q: str = "", topic: str = "", cluster: str = "", status: str = "",
+                      sort: str = "sales_desc", page: int = 1, limit: int = 48):  # fmt: skip
+        """One page of the catalogue, every print marked with what our own redraw did with it."""
+        try:
+            return await container.wb_studio.catalog_page(
+                q=q, topic=topic, cluster=cluster, status=status, sort=sort, page=page, limit=limit)
+        except PermanentError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @secure.post("/photos/catalog")
+    async def redraw_catalog(body: RedrawCatalog):
+        """Queue catalogue prints for a photo redraw on WB."""
+        try:
+            return await container.wb_studio.enqueue_catalog_redraw(
+                body.ids or None, body.limit, **body.filter.model_dump())
+        except PermanentError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @secure.get("/ozon")
+    def ozon_queue(view: str = "all"):
+        """Cards that are on WB and what their Ozon publication is doing."""
+        rows = []
+        for row in container.wb_studio.ozon_queue(view):
+            rows.append({
+                "id": row["id"], "number": row["design_number"], "theme": row["theme"] or "",
+                "title": row["title"] or "", "codes": row["codes"], "group": row["group"] or "",
+                "ozon": row["ozon"],
+            })  # fmt: skip
+        return {"cards": rows, "sizes": load_config().get("ozon", {}).get("sizes", [])}
+
+    @secure.post("/ozon/publish")
+    def publish_to_ozon(body: OzonPublish):
+        """Queue the chosen cards (or the next `limit` cards that have no publication yet)."""
+        try:
+            return container.wb_studio.enqueue_ozon(body.ids or None, body.limit)
+        except PermanentError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @secure.post("/cards/{card_id}/decision")
     def decision(card_id: str, body: Decision):

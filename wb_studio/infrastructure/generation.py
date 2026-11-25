@@ -278,7 +278,7 @@ class Generator:
         prompt = prompts.live_photo_prompt(color, index, audience, bool(pose), geometry, seed, scene, bool(person))
         return await self.edit(files, prompt, quality=self.photo_quality, purpose="live_photo")
 
-    async def frame_collage(self, collage: bytes, products: dict[str, bytes], colors: list[str]) -> bytes:
+    async def frame_collage(self, collage: bytes, products: dict[str, bytes], colors: list[str], feedback: str = '') -> bytes:
         """template_mockup: four template photos as a 2x2 collage (`colors`: the shirt color of each cell, row by row),
         every person dressed in the straight reference shirt of that color (`products`, the print laid by code at
         30 cm). One request for four frames; each cell comes out at the template's 1024x1536.
@@ -288,22 +288,44 @@ class Generator:
         files = [("template.png", collage, "image/png")]
         for color in sorted(set(colors), key=colors.index):
             files.append((f"main-product-{color}.png", shrunk(products[color], self.frame_input_side), "image/png"))
+        regular_fit = bool(self.config.get('template_regular_fit', False))
+        reference = self.config.get('template_fit_reference') if regular_fit else None
+        if reference:
+            from printflow.wb_studio.paths import ASSETS
+            files.append(('fit-reference.png', shrunk((ASSETS / reference).read_bytes(), self.frame_input_side), 'image/png'))
+        prompt = prompts.frame_collage_prompt(colors, regular_fit=regular_fit, fit_reference=bool(reference))
+        if feedback:
+            prompt += '\nCORRECTION REQUIRED AFTER THE PREVIOUS ATTEMPT: '+feedback+' Fix these garment-fit defects while preserving the exact artwork and photo identities.'
         return await self.edit(
             files,
-            prompts.frame_collage_prompt(colors),
+            prompt,
             quality=self.template_quality,
             size=self.collage_size,
             purpose="frame",
             model=self.frame_model,
         )
 
-    async def check_frames(self, prints: dict[str, bytes], frames: list[tuple[str, bytes]]) -> list[dict]:
+    async def check_frames(self, prints: dict[str, bytes], frames: list[tuple[str, bytes]], views: list[str] | None = None) -> list[dict]:
         """template_mockup: per drawn frame (shirt color, image), is its print the same as the print file of that
         color everywhere it shows. One request for the frames of a collage."""
         colors = sorted({color for color, _ in frames}, key=[color for color, _ in frames].index)
-        prompt = prompts.frame_check_prompt(colors, [color for color, _ in frames])
+        prompt = prompts.frame_check_prompt(colors, [color for color, _ in frames], views)
         images = [prints[color] for color in colors] + [raw for _, raw in frames]
-        data = await self.judge(prompt, images, [*colors, *["#bbbbbb"] * len(frames)])
+        fabrics = [*colors, *["#bbbbbb"] * len(frames)]
+        reference = self.config.get('template_fit_reference') if views is not None and self.config.get('template_regular_fit') else None
+        if reference:
+            from printflow.wb_studio.paths import ASSETS
+            images.append((ASSETS / reference).read_bytes())
+            fabrics.append('#bbbbbb')
+            prompt += (
+                f' IMAGE {len(images)} is the user-approved GARMENT FIT REFERENCE, not another output frame. '
+                'Judge fit against this reference: its comfortable ease, slight shoulder drop and normal short '
+                'sleeves are acceptable. Reject clearly more oversized/boxy proportions, excessive length or '
+                'elbow-length sleeves; do not require a tighter or narrower shirt than this reference. '
+                'Account for body pose, perspective and fabric folds. This reference is for FIT ONLY: '
+                'compare artwork exclusively with the matching print file, never with its text.'
+            )
+        data = await self.judge(prompt, images, fabrics)
         verdicts = [data.get(str(i + 1)) for i in range(len(frames))]
         if not all(isinstance(v, dict) and type(v.get("ok")) is bool for v in verdicts):
             raise RuntimeError("Missing automatic frame check")

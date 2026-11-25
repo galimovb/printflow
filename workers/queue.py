@@ -29,6 +29,7 @@ class QueueWorker:
         settings: QueueSettings,
         *,
         product: str,
+        kind_limits: Mapping[JobKind, int] | None = None,
     ) -> None:
         self.repository = repository
         self.product = product  # воркер берёт только задачи своего товара (свои лимиты, свой кабинет)
@@ -38,6 +39,9 @@ class QueueWorker:
         self.poll_sec = settings.poll_sec
         self.retry_delays_sec = settings.retry_delays_sec
         self.error_pause_sec = settings.error_pause_sec  # после сбоя базы (блокировка SQLite, диск)
+        # Свой потолок для типа задачи внутри общего пула: выкладка на WB ждёт лимитов WB и не должна
+        # занимать места генерации.
+        self.kind_limits = dict(kind_limits or {})
 
     async def run(self, stop: asyncio.Event) -> None:
         """Держит до concurrency задач одновременно, пока не выставлен stop; дожидается запущенных."""
@@ -45,13 +49,26 @@ class QueueWorker:
             logger.warning("%s: возвращено в очередь после перезапуска: %s", self.product, recovered)
         logger.info("%s: до %s задач одновременно, до %s попыток", self.product, self.concurrency, self.max_attempts)
         running: set[asyncio.Task] = set()
+        by_kind: dict[JobKind, set[asyncio.Task]] = {kind: set() for kind in self.kind_limits}
+
+        def full_kinds() -> tuple[str, ...]:
+            return tuple(kind.value for kind, limit in self.kind_limits.items() if len(by_kind[kind]) >= limit)
+
+        self.claim = lambda: (
+            self.repository.claim_next(self.product, skip_kinds=full_kinds())
+            if self.kind_limits else self.repository.claim_next(self.product)
+        )
+
         while not stop.is_set():
             pause = self.poll_sec
             try:
-                while len(running) < self.concurrency and (job := self.repository.claim_next(self.product)):
+                while len(running) < self.concurrency and (job := self.claim()):
                     task = asyncio.create_task(self.process(job))
                     running.add(task)
                     task.add_done_callback(running.discard)
+                    if job.kind in by_kind:
+                        by_kind[job.kind].add(task)
+                        task.add_done_callback(by_kind[job.kind].discard)
             except Exception:  # noqa: BLE001 — сбой базы (блокировка, диск) не должен останавливать очередь навсегда
                 logger.exception("%s: не удалось взять задачу из базы, повтор через %s с", self.product,
                                  self.error_pause_sec)

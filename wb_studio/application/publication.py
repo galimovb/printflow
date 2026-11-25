@@ -3,7 +3,7 @@
 import collections
 import copy
 
-from printflow.domain.models import JobKind
+from printflow.domain.models import JobKind, JobStatus
 from printflow.wb_studio.config import group_cards, load_config
 from printflow.wb_studio.domain.campaign_state import refill, reviewed, settled, themes, transient
 from printflow.wb_studio.domain.models import PRODUCT
@@ -102,6 +102,33 @@ class Publications:
             self.repo.complete(card.id, result)
         else:
             self.repo.fail(card.id, "PermanentError: Отклонено при ручной проверке" + (f": {reason}" if reason else ""))
+
+    def prints_queue(self, view: str = "on_wb") -> list[dict]:
+        """Cards with their print files, for the prints page."""
+        return self.repo.wb_print_rows(view)
+
+    def redraw_prints(self, items: list[dict]) -> dict[str, list]:
+        """One job per print file: that file is cut out again and overwritten in the bucket.
+
+        Colors are independent, so only the chosen one is redrawn; the frames and the card on WB never change.
+        A file of a card that is not on WB yet is left alone: that card can simply be made again.
+        """
+        queued, skipped = [], []
+        for item in items:
+            card_id, color = item.get("id"), item.get("color")
+            card = self.repo.get(card_id) if card_id else None
+            if (not card or card.product != PRODUCT or card.kind != JobKind.WB_CARD
+                    or card.status != JobStatus.DONE or not self.repo.wb_card_sent(card.id)
+                    or color not in (card.result.get("print_variants") or {})):
+                skipped.append(item)
+                continue
+            job, created = self.repo.create(
+                {"kind": JobKind.WB_PRINT.value, "card_id": card.id, "color": color,
+                 "theme": card.payload.get("theme"), "number": card.design_number},
+                product=PRODUCT, external_id=f"print:{card.id}:{color}:{(card.result.get('print_redraws') or 0)}",
+            )  # fmt: skip
+            (queued if created else skipped).append({"id": card.id, "color": color, "job": job.id})
+        return {"queued": queued, "skipped": skipped}
 
     def publish_approved(self) -> list:
         """Every approved card not yet on WB goes out now, grouped by theme like the auto-publication."""

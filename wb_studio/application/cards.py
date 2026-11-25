@@ -5,6 +5,7 @@ import copy
 from collections.abc import Awaitable
 
 from printflow.domain.errors import PermanentError
+from printflow.domain.models import JobKind
 from printflow.wb_studio.domain.models import PRODUCT, vendor_codes
 from printflow.wb_studio.infrastructure import usage
 from printflow.wb_studio.infrastructure.generation import Generator
@@ -13,7 +14,9 @@ from printflow.wb_studio.infrastructure.rendering.info_slides import check_infor
 from printflow.wb_studio.infrastructure.template_library import TemplateLibrary
 from printflow.wb_studio.infrastructure.wb.downloads import CdnDownloader
 
-from .card_files import CardFiles
+from printflow.wb_studio.domain.print_tone import invert_flat
+
+from .card_files import CardFiles, to_png
 from .model_reference import ModelReferencePipeline
 from .redraw import RedrawPipeline
 from .standard import StandardPipeline
@@ -84,6 +87,75 @@ class CardService:
         await self.remove_temporary(files)
         save("ready_for_review", self.finished(job, result))
         return result
+
+    async def print_file(self, job, save):
+        """Cut one print file out again and overwrite it in the bucket; the card and its frames stay as they are.
+
+        Colors are independent: usually only one of them was recolored, so only that file is made again. The file
+        keeps its name, so the printable PNG named by the vendor code is replaced in place.
+        """
+        from .redraw import MAX_PRINT_ATTEMPTS, MAX_RECOLOR_ATTEMPTS
+
+        card = self.repo.get(job.payload["card_id"])
+        color = job.payload["color"]
+        if not card or card.kind != JobKind.WB_CARD or card.product != PRODUCT:
+            raise PermanentError("Карточка принта не найдена")
+        source_result = copy.deepcopy(card.result)
+        config = source_result.get("config") or card.payload["config"]
+        analysis = source_result.get("analysis") or {}
+        changes = analysis.get("recolor") or {}
+        action = changes.get(color, "none")
+        text = source_result.get("text") or {}
+        expected = f"{text.get('title', '')}. {text.get('description', '')}"
+        usage.card.set({"job": card.id, "design": card.design_number, "theme": card.payload.get("theme"),
+                        "algorithm": config.get("algorithm"), "kind": "print_redraw"})  # fmt: skip
+        generator = self.generator_override or Generator(self.env, config)
+        files = CardFiles(self.storage, self.storage_buckets(source_result), card.id, source_result, lambda *_: None)
+        gallery = card.payload["source"].get("images") or [card.payload["source"].get("image", "")]
+        index = analysis.get("print_source", 0)
+        photo = to_png(await self.fetch_photo(gallery[index] if index < len(gallery) else gallery[0]))
+
+        async def base_print() -> bytes:
+            """The extraction in the print's own colors: the file of a color that was not recolored, or a new one."""
+            for other, act in changes.items():
+                if act in ("none", "") and other in (source_result.get("print_variants") or {}):
+                    return await files.get("prints", f"prints/{other}.png")
+            async with self.photo_slots:
+                return await generator.extract_print(photo, expected)
+
+        limit = MAX_PRINT_ATTEMPTS if action in ("none", "") else MAX_RECOLOR_ATTEMPTS
+        key = "base" if action in ("none", "") else color
+        feedback, raw, check = "", None, {}
+        for attempt in range(1, limit + 1):
+            if action in ("none", ""):
+                async with self.photo_slots:
+                    raw = await generator.extract_print(photo, expected, feedback)
+            elif action == "invert_flat":
+                raw = invert_flat(await base_print(), color)
+            elif action == "tone":
+                async with self.photo_slots:
+                    raw = await generator.tone_print(photo, color, expected, feedback)
+            else:
+                async with self.photo_slots:
+                    raw = await generator.recolor_print(await base_print(), color, action, feedback)
+            save(f"print_drawn:{attempt}", {"attempt": attempt})
+            async with self.photo_slots:
+                check = (await generator.verify_prints(photo, {key: raw}, expected, changes)).get(key, {})
+            if check.get("accepted") is not False:
+                break
+            feedback = str(check.get("reason", ""))
+        if check.get("accepted") is False:
+            raise PermanentError("Перерисованный принт не прошёл проверку: " + str(check.get("reason", "")))
+        url = await files.put("prints", f"prints/{color}.png", raw)
+        code = (source_result.get("vendor_codes") or {}).get(color)
+        if code:  # the printable file, named by the vendor code, is what the factory takes
+            await files.put_shared("prints", f"{code}.png", raw)
+        card_result = copy.deepcopy(card.result)
+        card_result.setdefault("print_checks", {})[key] = check
+        card_result["print_redraws"] = (card_result.get("print_redraws") or 0) + 1
+        self.repo.complete(card.id, card_result)
+        return {"card": card.design_number, "color": color, "action": action, "url": url, "attempts": attempt,
+                "check": check}  # fmt: skip
 
     @staticmethod
     def finished(job, result: dict) -> dict:

@@ -22,6 +22,9 @@ class JobKind(StrEnum):
     WB_DISCOVER = "wb_discover"
     WB_CARD = "wb_card"
     WB_PUBLISH = "wb_publish"
+    WB_PRINT = "wb_print"  # перерисовка одного готового файла принта
+    WB_PHOTOS = "wb_photos"  # перерисовка фотографий карточки, которая уже стоит на WB
+    OZON_PUBLISH = "ozon_publish"  # выкладка готовой WB-карточки на Ozon теми же артикулами
     CARD = "card"    # новый дизайн: принт → галерея → карточка Ozon
     HIRES = "hires"  # перерисовка принта для печати, когда пришёл заказ
     CERTIFICATE = "certificate"  # привязка выложенных товаров к сертификату качества
