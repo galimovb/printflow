@@ -4,6 +4,13 @@
 !.env.example
 *.pem
 *.key
+# Marketplace cabinet keys (Ozon Client-Id/Api-Key, WB tokens), wherever the file is put
+profiles.json
+wb_profiles.json
+*_profiles.json
+*.profiles.json
+credentials*.json
+generation-billing-state.json
 
 # Runtime data: job database, browser profiles, generated files
 data/
