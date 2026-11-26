@@ -16,6 +16,7 @@ from .cards import CardService
 from .ozon import OzonPublications
 from .photos import PhotoRedraws
 from .publication import Publications
+from .sets import ShirtSets
 from .supervisor import supervise
 
 __all__ = ["Studio"]
@@ -48,6 +49,7 @@ class Studio:
         self.publications = Publications(repository, env, self.publisher)
         self.ozon = OzonPublications(repository, env, ozon or Ozon(env))
         self.photos = PhotoRedraws(repository, self.cards, self.publisher, env, catalog or PrintCatalog(env))
+        self.sets = ShirtSets(repository, self.cards, env)
 
         # Queue handlers and the API.
         self.configuration = self.campaigns.configuration
@@ -80,6 +82,11 @@ class Studio:
         self.ozon_queue = self.ozon.queue
         self.enqueue_ozon = self.ozon.enqueue
         self.publish_to_ozon = self.ozon.publish
+        self.set_themes = self.sets.themes
+        self.set_prints = self.sets.prints
+        self.enqueue_set = self.sets.enqueue
+        self.set_rows = self.sets.rows
+        self.make_set = self.sets.make
 
     async def supervise(self, stop: asyncio.Event, publish: bool, interval: float = 60) -> None:
         await supervise(self.campaigns, self.publications, stop, publish, interval)

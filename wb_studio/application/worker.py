@@ -24,7 +24,7 @@ def worker(studio, env, *, publication=True):
 
     handlers = {JobKind.WB_DISCOVER: studio.discovery, JobKind.WB_CARD: studio.card,
                 JobKind.WB_PRINT: studio.redraw_print_file, JobKind.OZON_PUBLISH: studio.publish_to_ozon,
-                JobKind.WB_PHOTOS: studio.redraw_photos}
+                JobKind.WB_PHOTOS: studio.redraw_photos, JobKind.WB_SET: studio.make_set}
     if publication:
         handlers[JobKind.WB_PUBLISH] = studio.publish
     # Publications mostly wait out WB rate limits (429): 27 of 30 places were taken by them and only 3 cards were
@@ -36,5 +36,6 @@ def worker(studio, env, *, publication=True):
     limits = {JobKind.WB_PUBLISH: max(1, int(env.get("PRINTFLOW_WB_PUBLISH_WORKERS", "4"))),
               JobKind.OZON_PUBLISH: 0 if paused else max(1, int(env.get("PRINTFLOW_OZON_PUBLISH_WORKERS", "60"))),
               # A photo redraw is as heavy as a new card, so it gets its own ceiling and never takes the pool.
-              JobKind.WB_PHOTOS: max(1, int(env.get("PRINTFLOW_WB_PHOTOS_WORKERS", "12")))}  # fmt: skip
+              JobKind.WB_PHOTOS: max(1, int(env.get("PRINTFLOW_WB_PHOTOS_WORKERS", "12"))),
+              JobKind.WB_SET: max(1, int(env.get("PRINTFLOW_WB_SET_WORKERS", "6")))}  # fmt: skip
     return QueueWorker(studio.repo, handlers, queue_settings(env), product=PRODUCT, kind_limits=limits)

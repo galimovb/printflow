@@ -1,6 +1,6 @@
 /* Shared by the studio pages: sign-in (session cookie), tabs, API calls, messages, loaders, status chips. */
 const WB = (() => {
-  const TABS = [["/studio/wb/themes", "Темы"], ["/studio/wb/queue", "Очередь"], ["/studio/wb/review", "Проверка перед WB"], ["/studio/wb/prints", "Принты"], ["/studio/wb/photos", "Перерисовка фото"], ["/studio/wb/ozon", "Ozon"]];
+  const TABS = [["/studio/wb/themes", "Темы"], ["/studio/wb/queue", "Очередь"], ["/studio/wb/review", "Проверка перед WB"], ["/studio/wb/prints", "Принты"], ["/studio/wb/photos", "Перерисовка фото"], ["/studio/wb/ozon", "Ozon"], ["/studio/wb/sets", "Комплекты"]];
   let onReady = null;
   let msg = null;
 

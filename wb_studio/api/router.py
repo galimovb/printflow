@@ -125,6 +125,17 @@ class OzonPublish(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=10000)
 
 
+class SetShirt(BaseModel):
+    card_id: str = Field(min_length=1, max_length=64)
+    color: Literal["white", "black"]
+
+
+class NewSet(BaseModel):
+    theme: str = Field(min_length=1, max_length=500)
+    items: list[SetShirt] = Field(min_length=2, max_length=3)
+    audiences: list[Literal["male", "female", "mixed"]] = Field(min_length=1, max_length=3)
+
+
 class RetryJobs(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=500)
 
@@ -186,6 +197,10 @@ def router(container):
     @r.get("/studio/wb/ozon", response_class=HTMLResponse)
     def ozon_page():
         return Path(__file__).with_name("ozon.html").read_text(encoding="utf-8")
+
+    @r.get("/studio/wb/sets", response_class=HTMLResponse)
+    def sets_page():
+        return Path(__file__).with_name("sets.html").read_text(encoding="utf-8")
 
     @r.get("/studio/wb/review", response_class=HTMLResponse)
     def review_page():
@@ -524,6 +539,28 @@ def router(container):
         """Queue the chosen cards (or the next `limit` cards that have no publication yet)."""
         try:
             return container.wb_studio.enqueue_ozon(body.ids or None, body.limit)
+        except PermanentError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @secure.get("/sets/themes")
+    def set_themes():
+        """Themes with at least two finished prints: what a set of shirts can be made of."""
+        return {"themes": container.wb_studio.set_themes()}
+
+    @secure.get("/sets/prints")
+    def set_prints(theme: str):
+        return {"prints": container.wb_studio.set_prints(theme)}
+
+    @secure.get("/sets")
+    def sets():
+        """Sets, newest first, with the state and gallery of every people variant."""
+        return {"sets": container.wb_studio.set_rows()}
+
+    @secure.post("/sets")
+    def new_set(body: NewSet):
+        """Queue the galleries of one set: one job per people variant."""
+        try:
+            return container.wb_studio.enqueue_set(body.theme, [i.model_dump() for i in body.items], body.audiences)
         except PermanentError as exc:
             raise HTTPException(400, str(exc)) from exc
 

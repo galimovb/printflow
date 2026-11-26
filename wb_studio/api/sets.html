@@ -1,0 +1,183 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WB Studio — комплекты</title>
+<link rel="stylesheet" href="/studio/wb/studio.css">
+<style>
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;align-items:start}
+@media (max-width:1000px){.cols{grid-template-columns:1fr}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.pr{border:1px solid var(--line);border-radius:10px;padding:8px;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:6px}
+.pr.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.pr .arts{display:flex;gap:4px}.pr .arts div{flex:1;aspect-ratio:1;border-radius:6px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.pr .arts img{max-width:90%;max-height:90%}.pr .t{font-size:12px;line-height:1.3;color:var(--muted)}
+.fab-white{background:#fff;border:1px solid var(--line)}.fab-black{background:#151515}
+.pick{display:flex;flex-direction:column;gap:8px;position:sticky;top:110px}
+.slot{display:grid;grid-template-columns:24px 56px 1fr auto;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--panel)}
+.slot img{width:56px;height:56px;object-fit:contain;border-radius:6px}
+.slot .n{font-weight:700;text-align:center}.slot .t{font-size:12px}
+.seg button{padding:4px 10px}
+.aud{display:flex;gap:12px;flex-wrap:wrap}.aud label{display:flex;gap:6px;align-items:center}
+.set{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--panel);margin-bottom:10px}
+.set h3{margin:0 0 6px;font-size:15px}.var{margin-top:8px}.var .h{display:flex;gap:8px;align-items:center;font-size:13px}
+.shots{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-top:6px}
+.shots a,.shots div{display:block;aspect-ratio:3/4;border-radius:6px;overflow:hidden;background:var(--line)}
+.shots img{width:100%;height:100%;object-fit:cover}
+.err{color:var(--bad,#c0392b);font-size:12px}
+select{padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;max-width:420px}
+</style>
+<header></header>
+<main>
+<div class="bar">
+  <div class="seg" id="tabs"><button data-t="new" class="on">Новый комплект</button><button data-t="list">Комплекты</button></div>
+  <span class="count" id="summary"></span><span class="grow"></span>
+  <button class="secondary" id="refresh">Обновить</button>
+</div>
+
+<section id="new">
+  <div class="panel" style="margin-bottom:10px">
+    <div class="hint">Комплект — 2 или 3 разных принта одной темы, у каждой футболки свой цвет. Галерея: 1 — обложка
+      «Набор футболок» с плашкой «N шт» (кодом, принты точные), 2 — футболки на 2–3 разных людях из наших шаблонов,
+      3 — каждая футболка отдельно с номером, 4 — на других людях и в других позах, 5–6 — общие инфо-слайды.
+      Каждый выбранный вариант людей — отдельная галерея.</div>
+    <div class="bar" style="margin-top:8px">
+      <select id="theme"><option value="">Загрузка тем…</option></select>
+      <button class="secondary" id="random" disabled>Подобрать случайно</button>
+      <span class="grow"></span>
+    </div>
+  </div>
+  <div class="cols">
+    <div><div class="grid" id="prints"></div></div>
+    <div class="pick panel">
+      <b>Комплект</b>
+      <div id="slots"></div>
+      <div class="hint" id="slotsHint">Нажмите на 2–3 принта слева.</div>
+      <div class="aud">
+        <label><input type="checkbox" value="male" checked> Мужчины</label>
+        <label><input type="checkbox" value="female" checked> Девушки</label>
+        <label><input type="checkbox" value="mixed" checked> Смешанный</label>
+      </div>
+      <button id="make" disabled>Сгенерировать</button>
+    </div>
+  </div>
+</section>
+
+<section id="list" hidden><div id="sets"></div></section>
+</main>
+<script src="/studio/wb/studio-common.js"></script>
+<script>
+const el=id=>document.getElementById(id), N=WB.node;
+const AUD={male:'Мужчины',female:'Девушки',mixed:'Смешанный'};
+const ST={pending:'в очереди',running:'рисуется',done:'готово',failed:'ошибка'};
+let prints=[], picked=[], timer=null;
+
+function fabric(color,url){const d=N('div',undefined,'fab-'+color);if(url){const i=N('img');i.loading='lazy';i.src=url;d.append(i)}return d}
+
+function renderPrints(){
+  const box=el('prints');box.replaceChildren();
+  for(const p of prints){
+    const card=N('div',undefined,'pr'+(picked.some(x=>x.card_id===p.card_id)?' sel':''));
+    const arts=N('div',undefined,'arts');
+    for(const c of ['white','black'])if(p.prints[c])arts.append(fabric(c,p.prints[c]));
+    card.append(arts,N('div',`№${p.number} · ${p.title||''}`,'t'));
+    card.onclick=()=>toggle(p);box.append(card);
+  }
+  if(!prints.length)box.append(N('div','В теме нет готовых принтов','hint'));
+}
+
+function defaultColor(p){
+  // white, black, white — as the sellers lay a set out — while the print has that color
+  const want=picked.length%2?'black':'white';return p.prints[want]?want:Object.keys(p.prints)[0];
+}
+
+function toggle(p){
+  const at=picked.findIndex(x=>x.card_id===p.card_id);
+  if(at>=0)picked.splice(at,1);
+  else{if(picked.length>=3){WB.say('В комплекте не больше 3 футболок','error');return}
+    picked.push({card_id:p.card_id,color:defaultColor(p),p})}
+  renderPrints();renderSlots();
+}
+
+function renderSlots(){
+  const box=el('slots');box.replaceChildren();
+  picked.forEach((x,i)=>{
+    const row=N('div',undefined,'slot');
+    const img=N('img');img.src=x.p.prints[x.color];img.style.background=x.color==='black'?'#151515':'#fff';
+    const seg=N('div',undefined,'seg');
+    for(const c of ['white','black']){if(!x.p.prints[c])continue;
+      const b=N('button',c==='white'?'Белая':'Чёрная',x.color===c?'on':'');
+      b.onclick=()=>{x.color=c;renderSlots()};seg.append(b)}
+    row.append(N('div',String(i+1),'n'),img,N('div',`№${x.p.number} · ${x.p.title||''}`,'t'),seg);
+    box.append(row);
+  });
+  el('slotsHint').hidden=picked.length>0;
+  el('make').disabled=!(picked.length>=2&&picked.length<=3);
+}
+
+async function loadThemes(){
+  const d=await WB.api('/sets/themes');
+  const s=el('theme');s.replaceChildren(N('option','Выберите тему…'));s.firstChild.value='';
+  for(const t of d.themes){const o=N('option',`${t.theme} — ${t.prints}`);o.value=t.theme;s.append(o)}
+}
+
+async function loadPrints(){
+  picked=[];renderSlots();
+  const theme=el('theme').value;el('random').disabled=!theme;
+  if(!theme){prints=[];renderPrints();return}
+  prints=(await WB.api('/sets/prints?theme='+encodeURIComponent(theme))).prints;renderPrints();
+}
+
+el('random').onclick=()=>{
+  picked=[];const pool=[...prints].sort(()=>Math.random()-.5).slice(0,Math.min(3,prints.length));
+  for(const p of pool)picked.push({card_id:p.card_id,color:defaultColor(p),p});
+  renderPrints();renderSlots();
+};
+
+el('make').onclick=()=>WB.busy(el('make'),async()=>{
+  const audiences=[...document.querySelectorAll('.aud input:checked')].map(i=>i.value);
+  if(!audiences.length){WB.say('Выберите хотя бы один вариант людей','error');return}
+  const d=await WB.api('/sets',{theme:el('theme').value,items:picked.map(x=>({card_id:x.card_id,color:x.color})),audiences});
+  WB.say(`Поставлено галерей: ${d.queued.length}`,'ok');
+  picked=[];renderPrints();renderSlots();show('list');
+});
+
+function shots(urls){
+  const box=N('div',undefined,'shots');
+  for(let i=0;i<6;i++){const u=urls[i];
+    if(u){const a=N('a');a.href=u;a.target='_blank';a.rel='noopener';const im=N('img');im.loading='lazy';im.src=u;a.append(im);box.append(a)}
+    else box.append(N('div'))}
+  return box;
+}
+
+async function loadSets(){
+  const d=await WB.api('/sets');const box=el('sets');box.replaceChildren();
+  let active=0;
+  for(const s of d.sets){
+    const card=N('div',undefined,'set');
+    card.append(N('h3',`${s.theme} · ${s.items.length} шт`),
+      N('div',s.items.map((x,i)=>`${i+1}. №${x.number} ${x.color==='white'?'белая':'чёрная'}`).join('   '),'hint'));
+    for(const v of s.variants){
+      if(['pending','running'].includes(v.status))active++;
+      const w=N('div',undefined,'var');
+      const h=N('div',undefined,'h');h.append(N('b',AUD[v.audience]||v.audience),WB.chip(ST[v.status]||v.status,v.status==='failed'?'bad':v.status==='done'?'ok':''));
+      if(v.stage&&v.status!=='done')h.append(N('span',v.stage,'hint'));
+      w.append(h,shots(v.images));
+      if(v.error)w.append(N('div',v.error,'err'));
+      card.append(w);
+    }
+    box.append(card);
+  }
+  if(!d.sets.length)box.append(N('div','Комплектов пока нет','hint'));
+  el('summary').textContent=`комплектов: ${d.sets.length}`+(active?` · в работе: ${active}`:'');
+  clearTimeout(timer);if(!el('list').hidden)timer=setTimeout(loadSets,active?6000:30000);
+}
+
+function show(t){
+  for(const b of el('tabs').children)b.classList.toggle('on',b.dataset.t===t);
+  el('new').hidden=t!=='new';el('list').hidden=t!=='list';
+  if(t==='list')loadSets();
+}
+for(const b of el('tabs').children)b.onclick=()=>show(b.dataset.t);
+el('theme').onchange=()=>loadPrints().catch(e=>WB.say(e.message,'error'));
+el('refresh').onclick=()=>WB.busy(el('refresh'),async()=>{await loadThemes();if(!el('list').hidden)await loadSets()});
+WB.start(()=>loadThemes().catch(e=>WB.say(e.message,'error')));
+</script>
+</html>
